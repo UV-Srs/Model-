@@ -1,0 +1,45 @@
+# UVM — Universal Vision Model
+
+An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
+
+> **Current Status:** Milestone 2 (**UVM Core v0.1**) — `In Progress` (`v0.1.0` target). **UVM Foundation** is approved and closed.
+
+---
+
+## Core Architectural Principles
+
+- **Custom Neural Architectures Only:** No pretrained backbones, no downloaded weights, and no `torch.nn.*` / `torch.optim.*` shortcuts. Every layer, loss, optimizer, and architecture starts from random initialization.
+- **Transparent Engine Boundary:** UVM implements its own `UVMModule`, `UVMParameter`, initialization, layers, forward propagation, losses, optimizers, training loops, evaluation, and export, using PyTorch `torch.Tensor` hardware kernels and `torch.autograd` initially behind a clean `uvm.ops` seam.
+- **Independent Model Artifacts:** Every trained model lives in an isolated `trained_models/<model_id>/` bundle with its own configs, weights, labels, preprocessing settings, metrics, and export artifacts.
+
+---
+
+## Official Development Milestones
+
+Milestone names describe development goals; released software uses semantic versioning (`v0.1.0`, `v0.2.0`, `v1.0.0`).
+
+| # | Milestone | Target Release | Status |
+| :-: | :--- | :--- | :--- |
+| 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `In Progress` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
+| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
+| 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
+| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
+| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Not Started` |
+| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Not Started` |
+| 9 | **UVM Studio v0.1** | `v0.8.0` | `Not Started` |
+| 10 | **UVM Multimodal v0.1** | `v1.0.0` | `Not Started` |
+
+---
+
+## Project Documentation
+
+- [System Architecture](docs/UVM_ARCHITECTURE.md)
+- [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md)
+- [Engineering Standards](docs/ENGINEERING_STANDARDS.md)
+- [Testing & Scientific Validation Strategy](docs/TESTING_STRATEGY.md)
+- [Dependency & Environment Plan](docs/DEPENDENCY_PLAN.md)
+- [Repository & Project Structure](docs/PROJECT_STRUCTURE.md)
+- [Contributing & GitHub Conventions](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)

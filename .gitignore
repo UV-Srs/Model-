@@ -1,0 +1,58 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Packaging / build artifacts
+build/
+dist/
+develop-eggs/
+eggs/
+*.egg-info/
+*.egg
+.installed.cfg
+
+# Testing & static analysis caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# UVM runtime artifacts (never commit datasets, models, weights, or experiments)
+datasets/*
+!datasets/.gitkeep
+experiments/*
+!experiments/.gitkeep
+trained_models/*
+!trained_models/.gitkeep
+runs/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.ckpt
+*.log
+
+# Secrets / environment variables
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

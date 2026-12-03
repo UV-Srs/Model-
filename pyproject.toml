@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uvm"
+version = "0.1.0.dev0"
+description = "UVM (Universal Vision Model) — Independently engineered modular AI model ecosystem"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch==2.15.0",
+    "numpy==2.2.6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+data = [
+    "pillow==12.3.0",
+    "PyYAML==6.0.3",
+    "pydantic==2.11.10",
+]
+export = [
+    "safetensors==0.8.0",
+    "onnx==1.23.2",
+    "onnxruntime==1.21.1",
+]
+platform = [
+    "fastapi==0.141.1",
+    "uvicorn==0.54.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["uvm*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+markers = [
+    "unit: Fast deterministic unit, shape, and numerical tests",
+    "grad: float64 finite-difference gradient verification tests",
+    "integration: Multi-module pipeline and checkpoint integration tests",
+    "convergence: Controlled training convergence tests",
+    "cuda: Tests requiring CUDA hardware (skipped when unavailable)",
+    "slow: Longer-running benchmark tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+files = ["uvm"]
