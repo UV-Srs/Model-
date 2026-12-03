@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** Milestone 2 (**UVM Core v0.1**) — `In Progress` (`v0.1.0` target). **UVM Foundation** is approved and closed.
+> **Current Status:** Milestone 2 (**UVM Core v0.1** — `v0.1.0`) implemented and awaiting owner review. **UVM Foundation** is approved and closed.
 
 ---
 
@@ -21,7 +21,7 @@ Milestone names describe development goals; released software uses semantic vers
 | # | Milestone | Target Release | Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `In Progress` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Implemented (Awaiting Review)` |
 | 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
@@ -30,6 +30,23 @@ Milestone names describe development goals; released software uses semantic vers
 | 8 | **UVM Deploy v0.1** | `v0.7.0` | `Not Started` |
 | 9 | **UVM Studio v0.1** | `v0.8.0` | `Not Started` |
 | 10 | **UVM Multimodal v0.1** | `v1.0.0` | `Not Started` |
+
+---
+
+## Quickstart (`UVM Core v0.1` — `v0.1.0`)
+
+```powershell
+# Activate the isolated Python 3.11 environment
+.\.venv\Scripts\Activate.ps1
+
+# Run the custom CNN benchmark (synthetic 28x28 10-class digits, or local IDX files in datasets/mnist/)
+python examples/train_mnist_cnn.py --synthetic --epochs 6
+
+# Run the automated test suite and static checks
+pytest -v
+ruff check uvm tests examples
+mypy uvm
+```
 
 ---
 
