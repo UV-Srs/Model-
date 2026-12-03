@@ -1,0 +1,100 @@
+"""Classification evaluation runner for UVM models."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+import torch
+
+from uvm.core.device import resolve_device
+from uvm.core.exceptions import UVMDataValidationError
+from uvm.core.module import UVMModule
+from uvm.layers.losses import CrossEntropyLoss
+from uvm.ops.losses import assert_finite
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    """Structured evaluation metrics for classification tasks."""
+
+    loss: float
+    accuracy: float
+    num_samples: int
+    per_class_accuracy: dict[int, float]
+
+
+def evaluate_classifier(
+    model: UVMModule,
+    criterion: CrossEntropyLoss,
+    dataloader: Iterable[tuple[torch.Tensor, torch.Tensor]],
+    device: str | torch.device | None = None,
+) -> EvaluationResult:
+    """Evaluate a classification model over ``dataloader`` without gradient tracking.
+
+    Args:
+        model: UVM model returning logits of shape ``(N, C)``.
+        criterion: Loss module computing scalar batch loss.
+        dataloader: Iterable yielding ``(inputs, targets)`` tensor pairs.
+        device: Optional device override; defaults to auto-resolved device.
+
+    Returns:
+        ``EvaluationResult`` with weighted mean loss, overall accuracy, sample count,
+        and per-class accuracy breakdown.
+
+    Raises:
+        UVMDataValidationError: If ``dataloader`` yields zero samples.
+    """
+    target_device = resolve_device(device)
+    was_training = model.training
+    model.eval()
+
+    total_loss = 0.0
+    total_correct = 0
+    total_samples = 0
+    class_correct: dict[int, int] = {}
+    class_total: dict[int, int] = {}
+
+    try:
+        with torch.no_grad():
+            for inputs, targets in dataloader:
+                inputs = inputs.to(device=target_device)
+                targets = targets.to(device=target_device)
+                batch_size = int(targets.shape[0])
+                if batch_size == 0:
+                    continue
+
+                logits = model(inputs)
+                assert_finite(logits, name="eval_logits")
+                loss = criterion(logits, targets)
+                assert_finite(loss, name="eval_loss")
+
+                preds = logits.argmax(dim=1)
+                matches = preds == targets
+                total_loss += float(loss.item()) * batch_size
+                total_correct += int(matches.sum().item())
+                total_samples += batch_size
+
+                for cls_idx in torch.unique(targets).tolist():
+                    cls_id = int(cls_idx)
+                    mask = targets == cls_id
+                    class_total[cls_id] = class_total.get(cls_id, 0) + int(mask.sum().item())
+                    class_correct[cls_id] = class_correct.get(cls_id, 0) + int(
+                        matches[mask].sum().item()
+                    )
+    finally:
+        model.train(was_training)
+
+    if total_samples == 0:
+        raise UVMDataValidationError("Cannot evaluate on an empty dataloader (0 samples).")
+
+    per_class = {
+        cls_id: class_correct.get(cls_id, 0) / total
+        for cls_id, total in sorted(class_total.items())
+    }
+    return EvaluationResult(
+        loss=total_loss / total_samples,
+        accuracy=total_correct / total_samples,
+        num_samples=total_samples,
+        per_class_accuracy=per_class,
+    )
