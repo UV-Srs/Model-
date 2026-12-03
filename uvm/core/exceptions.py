@@ -1,0 +1,35 @@
+"""Custom exception hierarchy for the UVM ecosystem."""
+
+from __future__ import annotations
+
+
+class UVMError(Exception):
+    """Base exception for all UVM-specific errors."""
+
+
+class UVMConfigError(UVMError):
+    """Raised when configuration values, arguments, or schemas are invalid."""
+
+
+class UVMShapeError(UVMError):
+    """Raised when tensor ranks, channels, or spatial dimensions are incompatible."""
+
+
+class UVMDataValidationError(UVMError):
+    """Raised when dataset structures, files, or annotations fail validation."""
+
+
+class UVMDeviceError(UVMError):
+    """Raised when a requested device is invalid, unavailable, or mismatched."""
+
+
+class UVMCheckpointError(UVMError):
+    """Raised when checkpoint loading, saving, or state-dict matching fails."""
+
+
+class UVMExportError(UVMError):
+    """Raised when model export or ONNX numerical parity verification fails."""
+
+
+class UVMNumericalError(UVMError):
+    """Raised when NaN, Inf, or numerical instability is detected."""
