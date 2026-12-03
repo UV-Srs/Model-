@@ -20,6 +20,11 @@ class UVMModule:
     state serialization directly.
     """
 
+    training: bool
+    _parameters: dict[str, UVMParameter | None]
+    _buffers: dict[str, torch.Tensor | None]
+    _modules: dict[str, UVMModule | None]
+
     def __init__(self) -> None:
         object.__setattr__(self, "training", True)
         object.__setattr__(self, "_parameters", {})
