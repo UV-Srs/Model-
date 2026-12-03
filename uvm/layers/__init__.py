@@ -7,10 +7,12 @@ from uvm.layers.activations import ReLU
 from uvm.layers.containers import Sequential
 from uvm.layers.conv import Conv2d
 from uvm.layers.linear import Linear
+from uvm.layers.losses import CrossEntropyLoss
 from uvm.layers.pooling import Flatten, MaxPool2d
 
 __all__ = [
     "Conv2d",
+    "CrossEntropyLoss",
     "Flatten",
     "Linear",
     "MaxPool2d",
