@@ -5,12 +5,15 @@ from __future__ import annotations
 from uvm.layers import init
 from uvm.layers.activations import ReLU
 from uvm.layers.containers import Sequential
+from uvm.layers.conv import Conv2d
 from uvm.layers.linear import Linear
-from uvm.layers.pooling import Flatten
+from uvm.layers.pooling import Flatten, MaxPool2d
 
 __all__ = [
+    "Conv2d",
     "Flatten",
     "Linear",
+    "MaxPool2d",
     "ReLU",
     "Sequential",
     "init",
