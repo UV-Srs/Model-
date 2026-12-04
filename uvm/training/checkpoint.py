@@ -167,6 +167,7 @@ def load_checkpoint(
     device: str | torch.device | None = None,
     strict: bool = True,
     restore_rng: bool = False,
+    allow_partial_cuda_rng_restore: bool = False,
 ) -> dict[str, Any]:
     """Load and validate a v1/v2 UVM checkpoint into ``model`` and optional state."""
     target = Path(path)
@@ -218,7 +219,10 @@ def load_checkpoint(
         rng_state = payload.get("rng_state")
         if not isinstance(rng_state, Mapping):
             raise UVMCheckpointError("Checkpoint missing 'rng_state' for RNG restoration.")
-        set_rng_state(rng_state)
+        payload["rng_restore_status"] = set_rng_state(
+            rng_state,
+            allow_partial_cuda_restore=allow_partial_cuda_rng_restore,
+        )
 
     return payload
 

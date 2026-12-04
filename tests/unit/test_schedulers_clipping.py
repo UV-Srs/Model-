@@ -209,3 +209,50 @@ def test_clip_grad_value_and_optimizer_compatibility(device: torch.device) -> No
     p1.grad = torch.tensor([float("inf"), 0.0, 0.0], device=device)
     with pytest.raises(UVMNumericalError):
         clip_grad_value_([p1], clip_value=1.0)
+
+
+@pytest.mark.unit
+def test_cosine_annealing_invalid_eta_min_does_not_mutate_optimizer_and_corrupt_opt_lr() -> None:
+    opt = _make_opt(lr=0.1)
+    # Invalid eta_min > base_lr with non-default last_epoch must NOT mutate optimizer LR
+    with pytest.raises(UVMConfigError):
+        CosineAnnealingLR(opt, T_max=5, eta_min=0.5, last_epoch=2)
+    assert opt.get_lr() == pytest.approx(0.1)
+    assert opt.defaults["lr"] == pytest.approx(0.1)
+
+    # Valid last_epoch >= 1 preserves original base_lr validation and sets decayed LR cleanly
+    sched = CosineAnnealingLR(opt, T_max=4, eta_min=0.05, last_epoch=2)
+    assert sched.base_lr == pytest.approx(0.1)
+    assert opt.get_lr() == pytest.approx(0.075)
+
+    # Restoring checkpoint state when optimizer's LR was decayed below eta_min
+    saved = sched.state_dict()
+    opt.set_lr(0.01)
+    restored_sched = CosineAnnealingLR(_make_opt(lr=0.1), T_max=4, eta_min=0.05)
+    restored_sched.load_state_dict(saved)
+    assert restored_sched.base_lr == pytest.approx(0.1)
+    assert restored_sched.optimizer.get_lr() == pytest.approx(0.075)
+
+    # Invalid checkpoint scheduler base_lr < eta_min must raise UVMCheckpointError without mutation
+    bad_sched_state = dict(saved)
+    bad_sched_state["base_lr"] = 0.01
+    target_opt = _make_opt(lr=0.1)
+    clean_sched = CosineAnnealingLR(target_opt, T_max=4, eta_min=0.05)
+    with pytest.raises(UVMCheckpointError):
+        clean_sched.load_state_dict(bad_sched_state)
+    assert target_opt.get_lr() == pytest.approx(0.1)
+
+    # Optimizer.load_state_dict rejects negative, non-numeric, bool, and NaN LRs cleanly
+    valid_opt = _make_opt(lr=0.25)
+    valid_opt.params[0].grad = torch.tensor([1.0, 1.0])
+    valid_opt.step()
+    base_opt_state = valid_opt.state_dict()
+    for bad_lr in (-0.1, "bad_lr", True, float("nan"), float("inf")):
+        bad_state = dict(base_opt_state)
+        bad_state["defaults"] = {"lr": bad_lr}
+        test_opt = _make_opt(lr=0.5)
+        with pytest.raises(UVMCheckpointError) as exc_info:
+            test_opt.load_state_dict(bad_state)
+        assert exc_info.value.__cause__ is not None
+        assert test_opt.get_lr() == pytest.approx(0.5)
+        assert test_opt.state == {}

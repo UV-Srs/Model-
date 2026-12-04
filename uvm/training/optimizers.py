@@ -149,6 +149,20 @@ class Optimizer:
         if not isinstance(raw_state, Mapping):
             raise UVMCheckpointError("Optimizer state_dict missing valid 'state' mapping.")
 
+        restored_lr: float | None = None
+        if "defaults" in state_dict and state_dict.get("defaults") is not None:
+            raw_defaults = state_dict.get("defaults")
+            if not isinstance(raw_defaults, Mapping):
+                raise UVMCheckpointError("Optimizer state_dict 'defaults' must be a Mapping.")
+            if "lr" in raw_defaults:
+                raw_lr = raw_defaults["lr"]
+                try:
+                    restored_lr = _validate_non_negative_float(raw_lr, "defaults['lr']")
+                except UVMConfigError as exc:
+                    raise UVMCheckpointError(
+                        f"Invalid optimizer learning rate in state_dict defaults: {raw_lr!r}."
+                    ) from exc
+
         restored: dict[int, dict[str, Any]] = {}
         for raw_idx, entry in raw_state.items():
             idx = int(raw_idx)
@@ -170,9 +184,8 @@ class Optimizer:
                 else:
                     restored_entry[key] = val
             restored[idx] = restored_entry
-        raw_defaults = state_dict.get("defaults")
-        if isinstance(raw_defaults, Mapping) and "lr" in raw_defaults:
-            self.set_lr(float(raw_defaults["lr"]))
+        if restored_lr is not None:
+            self.set_lr(restored_lr)
         self.state = restored
 
 

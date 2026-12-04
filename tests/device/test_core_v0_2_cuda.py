@@ -172,3 +172,46 @@ def test_cuda_grad_clipping_trainer_scheduler_and_checkpoint_reload(tmp_path: Pa
     eval_after = evaluate_classifier(reloaded, criterion, batches, device="cuda")
     assert eval_after.loss == pytest.approx(eval_before.loss, abs=1e-6)
     assert eval_after.accuracy == pytest.approx(eval_before.accuracy)
+
+    # Cross-device checks:
+    # A. CUDA-saved checkpoint loaded onto CPU cleanly with restore_rng=False
+    cpu_reloaded = _CudaResidualNet(use_layernorm=False)
+    load_checkpoint(
+        ckpt_path,
+        cpu_reloaded,
+        expected_architecture_config={"use_layernorm": False},
+        device="cpu",
+        restore_rng=False,
+    )
+    cpu_reloaded.eval()
+    with torch.no_grad():
+        cpu_logits = cpu_reloaded(probe.cpu())
+    assert torch.allclose(logits_before.cpu(), cpu_logits, atol=1e-5, rtol=1e-5)
+
+    # B. CPU checkpoint -> CUDA load (both restore_rng=False and restore_rng=True)
+    cpu_net = _CudaResidualNet(use_layernorm=False).to("cpu")
+    cpu_opt = Adam(cpu_net.parameters(), lr=0.02)
+    set_seed(77)
+    cpu_ckpt = tmp_path / "cpu_to_cuda.pt"
+    save_checkpoint(
+        cpu_ckpt,
+        cpu_net,
+        model_id="cpu_to_cuda_test",
+        task="classification",
+        architecture_name="CudaResidualNet",
+        architecture_config={"use_layernorm": False},
+        optimizer=cpu_opt,
+        rng_state=get_rng_state(),
+    )
+    cuda_from_cpu = _CudaResidualNet(use_layernorm=False)
+    cuda_opt = Adam(cuda_from_cpu.parameters(), lr=0.1)
+    loaded_from_cpu = load_checkpoint(
+        cpu_ckpt,
+        cuda_from_cpu,
+        optimizer=cuda_opt,
+        expected_architecture_config={"use_layernorm": False},
+        device="cuda",
+        restore_rng=True,
+    )
+    assert loaded_from_cpu["rng_restore_status"]["torch_cpu"] is True
+    assert cuda_opt.get_lr() == pytest.approx(0.02)

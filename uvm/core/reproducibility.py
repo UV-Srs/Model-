@@ -189,10 +189,32 @@ def get_rng_state() -> dict[str, Any]:
     }
 
 
-def set_rng_state(state: Mapping[str, Any]) -> None:
-    """Restore Python, NumPy, and PyTorch CPU/CUDA RNG state captured by ``get_rng_state``."""
+def set_rng_state(
+    state: Mapping[str, Any],
+    *,
+    allow_partial_cuda_restore: bool = False,
+) -> dict[str, bool]:
+    """Restore Python, NumPy, and PyTorch CPU/CUDA RNG state captured by ``get_rng_state``.
+
+    Args:
+        state: Snapshot dictionary returned by ``get_rng_state()``.
+        allow_partial_cuda_restore: Opt-in flag allowing CPU-only RNG restoration
+            (Python, NumPy, PyTorch CPU) when the snapshot includes CUDA RNG state that
+            cannot be restored on the current host (for example, CUDA unavailable or
+            mismatched GPU count). Default ``False`` raises ``UVMDeviceError`` rather
+            than silently dropping CUDA RNG state.
+
+    Returns:
+        Mapping of restored backends: ``{"python": True, "numpy": True, "torch_cpu": True,
+        "torch_cuda": <bool>}``.
+    """
     if not isinstance(state, Mapping):
         raise UVMConfigError(f"RNG state must be a Mapping, got {type(state).__name__}.")
+    if not isinstance(allow_partial_cuda_restore, bool):
+        raise UVMConfigError(
+            "allow_partial_cuda_restore must be a bool, "
+            f"got {type(allow_partial_cuda_restore).__name__}."
+        )
 
     py_raw = state.get("python_rng_state")
     if not isinstance(py_raw, Sequence) or len(py_raw) != 3:
@@ -217,8 +239,40 @@ def set_rng_state(state: Mapping[str, Any]) -> None:
         raise UVMConfigError("RNG state missing valid uint8 torch.Tensor 'torch_cpu_rng_state'.")
 
     cuda_raw = state.get("torch_cuda_rng_state_all", [])
-    if not isinstance(cuda_raw, Sequence):
+    if not isinstance(cuda_raw, Sequence) or isinstance(cuda_raw, (str, bytes)):
         raise UVMConfigError("Invalid 'torch_cuda_rng_state_all' sequence.")
+
+    parsed_cuda: list[torch.Tensor] = []
+    for entry in cuda_raw:
+        tensor_entry = (
+            torch.tensor(list(entry), dtype=torch.uint8)
+            if isinstance(entry, Sequence) and not isinstance(entry, (str, bytes))
+            else entry
+        )
+        if not isinstance(tensor_entry, torch.Tensor) or tensor_entry.dtype != torch.uint8:
+            raise UVMConfigError("Invalid uint8 tensor in 'torch_cuda_rng_state_all'.")
+        parsed_cuda.append(tensor_entry.cpu().clone())
+
+    cuda_avail = is_cuda_available()
+    cuda_can_restore = False
+    if parsed_cuda:
+        if not cuda_avail:
+            if not allow_partial_cuda_restore:
+                raise UVMDeviceError(
+                    "Checkpoint contains CUDA RNG state, but CUDA is unavailable on this host. "
+                    "Load with restore_rng=False or pass allow_partial_cuda_restore=True to "
+                    "restore Python/NumPy/PyTorch CPU RNG states only."
+                )
+        else:
+            dev_count = int(torch.cuda.device_count())
+            if len(parsed_cuda) != dev_count:
+                if not allow_partial_cuda_restore:
+                    raise UVMDeviceError(
+                        f"CUDA RNG state count ({len(parsed_cuda)}) does not match available CUDA "
+                        f"device count ({dev_count})."
+                    )
+            else:
+                cuda_can_restore = True
 
     try:
         random.setstate((int(py_ver), tuple(int(x) for x in py_internal), py_gauss))
@@ -236,27 +290,15 @@ def set_rng_state(state: Mapping[str, Any]) -> None:
     except (RuntimeError, TypeError, ValueError) as exc:
         raise UVMConfigError(f"Failed to restore CPU RNG state: {exc}") from exc
 
-    if cuda_raw:
-        if not is_cuda_available():
-            raise UVMDeviceError(
-                "Checkpoint contains CUDA RNG state, but CUDA is unavailable on this host."
-            )
-        parsed_cuda: list[torch.Tensor] = []
-        for entry in cuda_raw:
-            tensor_entry = (
-                torch.tensor(list(entry), dtype=torch.uint8)
-                if isinstance(entry, Sequence) and not isinstance(entry, (str, bytes))
-                else entry
-            )
-            if not isinstance(tensor_entry, torch.Tensor) or tensor_entry.dtype != torch.uint8:
-                raise UVMConfigError("Invalid uint8 tensor in 'torch_cuda_rng_state_all'.")
-            parsed_cuda.append(tensor_entry.cpu().clone())
-        if len(parsed_cuda) != int(torch.cuda.device_count()):
-            raise UVMDeviceError(
-                f"CUDA RNG state count ({len(parsed_cuda)}) does not match available CUDA "
-                f"device count ({int(torch.cuda.device_count())})."
-            )
+    if cuda_can_restore:
         torch.cuda.set_rng_state_all(parsed_cuda)
+
+    return {
+        "python": True,
+        "numpy": True,
+        "torch_cpu": True,
+        "torch_cuda": cuda_can_restore,
+    }
 
 
 def create_generator(seed: int, device: str | torch.device | None = None) -> torch.Generator:

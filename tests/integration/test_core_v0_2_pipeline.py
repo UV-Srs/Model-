@@ -31,6 +31,7 @@ from uvm.training import (
     Adam,
     CosineAnnealingLR,
     EarlyStopping,
+    ExponentialLR,
     LearningRateMonitor,
     LinearLR,
     ModelCheckpoint,
@@ -303,3 +304,51 @@ def test_trainer_early_stopping_and_batch_scheduler_and_value_clip() -> None:
     assert len(hist) == 2
     assert es.stopped_epoch == 2
     assert opt.get_lr() == pytest.approx(0.01)
+
+
+@pytest.mark.integration
+def test_trainer_epoch_vs_batch_scheduler_lr_recording() -> None:
+    batches = _make_16x16_quadrant_batches(samples_per_class=6, batch_size=12, seed=41)
+    assert len(batches) == 2
+
+    # 1. Batch-stepped: EpochMetrics.learning_rate reflects final post-batch LR for that epoch
+    model_b = _ResidualClassifier(norm="batchnorm")
+    opt_b = Adam(model_b.parameters(), lr=0.08)
+    sched_b = ExponentialLR(opt_b, gamma=0.5)
+    lr_mon_b = LearningRateMonitor(record_batches=True)
+    trainer_b = Trainer(
+        model_b,
+        CrossEntropyLoss(),
+        opt_b,
+        device="cpu",
+        scheduler=sched_b,
+        scheduler_step_on="batch",
+        callbacks=[lr_mon_b],
+    )
+    hist_b = trainer_b.fit(batches, epochs=2)
+    batch_recs = [r["lr"] for r in lr_mon_b.records if r["boundary"] == "batch"]
+    epoch_recs_b = [r["lr"] for r in lr_mon_b.records if r["boundary"] == "epoch"]
+    # Batch LRs used: epoch 1 -> [0.08, 0.04], epoch 2 -> [0.02, 0.01]
+    assert batch_recs == pytest.approx([0.08, 0.04, 0.02, 0.01])
+    # Post-batch LR captured at end of epochs 1 & 2: [0.02, 0.005]
+    assert [row.learning_rate for row in hist_b] == pytest.approx([0.02, 0.005])
+    assert epoch_recs_b == pytest.approx([0.02, 0.005])
+
+    # 2. Epoch-stepped: EpochMetrics.learning_rate preserves LR used DURING that epoch
+    model_e = _ResidualClassifier(norm="batchnorm")
+    opt_e = Adam(model_e.parameters(), lr=0.08)
+    sched_e = ExponentialLR(opt_e, gamma=0.5)
+    lr_mon_e = LearningRateMonitor(record_batches=True)
+    trainer_e = Trainer(
+        model_e,
+        CrossEntropyLoss(),
+        opt_e,
+        device="cpu",
+        scheduler=sched_e,
+        scheduler_step_on="epoch",
+        callbacks=[lr_mon_e],
+    )
+    hist_e = trainer_e.fit(batches, epochs=2)
+    # Epoch 1 used 0.08 (then stepped to 0.04); Epoch 2 used 0.04 (then stepped to 0.02)
+    assert [row.learning_rate for row in hist_e] == pytest.approx([0.08, 0.04])
+    assert opt_e.get_lr() == pytest.approx(0.02)

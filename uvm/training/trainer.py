@@ -296,6 +296,11 @@ class Trainer:
                 val_loss = val_res.loss
                 val_acc = val_res.accuracy
 
+            recorded_epoch_lr = (
+                self.optimizer.get_lr()
+                if self.scheduler is not None and self.scheduler_step_on == "batch"
+                else epoch_lr
+            )
             duration = time.perf_counter() - t_start
             preliminary = EpochMetrics(
                 epoch=epoch_idx,
@@ -303,7 +308,7 @@ class Trainer:
                 train_accuracy=train_acc,
                 val_loss=val_loss,
                 val_accuracy=val_acc,
-                learning_rate=epoch_lr,
+                learning_rate=recorded_epoch_lr,
                 epoch_duration_seconds=duration,
             )
             extra_custom = custom_metric_fn(preliminary) if custom_metric_fn is not None else None
@@ -313,7 +318,7 @@ class Trainer:
                 train_accuracy=train_acc,
                 val_loss=val_loss,
                 val_accuracy=val_acc,
-                learning_rate=epoch_lr,
+                learning_rate=recorded_epoch_lr,
                 epoch_duration_seconds=duration,
                 custom_metrics=extra_custom,
             )

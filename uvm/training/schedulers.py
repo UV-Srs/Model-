@@ -64,10 +64,15 @@ class LRScheduler:
             )
 
         self.optimizer: Optimizer = optimizer
-        self.base_lr: float = _validate_non_negative_float(optimizer.get_lr(), "optimizer.lr")
+        base_lr = _validate_non_negative_float(optimizer.get_lr(), "optimizer.lr")
+        self._validate_base_lr(base_lr)
+        self.base_lr: float = base_lr
         self.last_epoch: int = 0 if last_epoch == -1 else last_epoch
         self._last_lr: float = self.compute_lr(self.last_epoch)
         self.optimizer.set_lr(self._last_lr)
+
+    def _validate_base_lr(self, base_lr: float) -> None:
+        """Validate ``base_lr`` against scheduler constraints before mutating optimizer."""
 
     def compute_lr(self, epoch: int) -> float:
         """Compute the learning rate for non-negative step index ``epoch``."""
@@ -143,6 +148,12 @@ class LRScheduler:
             raise UVMCheckpointError(
                 f"Scheduler config mismatch: expected {expected_cfg}, got {dict(saved_cfg)}."
             )
+        try:
+            self._validate_base_lr(base_lr)
+        except UVMConfigError as exc:
+            raise UVMCheckpointError(
+                f"Incompatible scheduler base_lr in state_dict: {exc}"
+            ) from exc
 
         self.base_lr = base_lr
         self.last_epoch = raw_last_epoch
@@ -242,9 +253,11 @@ class CosineAnnealingLR(LRScheduler):
         self.T_max = _validate_positive_int(T_max, "T_max")
         self.eta_min = _validate_non_negative_float(eta_min, "eta_min")
         super().__init__(optimizer, last_epoch=last_epoch)
-        if self.eta_min > self.base_lr:
+
+    def _validate_base_lr(self, base_lr: float) -> None:
+        if self.eta_min > base_lr:
             raise UVMConfigError(
-                f"eta_min ({self.eta_min}) cannot exceed optimizer base_lr ({self.base_lr})."
+                f"eta_min ({self.eta_min}) cannot exceed optimizer base_lr ({base_lr})."
             )
 
     def compute_lr(self, epoch: int) -> float:

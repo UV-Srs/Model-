@@ -328,7 +328,8 @@ class TrainingHistory(Sequence[EpochMetrics]):
         }
         if self._records and self._expected_has_val:
             series["val_loss"] = [row.val_loss for row in self._records]
-            series["val_accuracy"] = [row.val_accuracy for row in self._records]
+            if "accuracy" in (self._expected_val_keys or ()):
+                series["val_accuracy"] = [row.val_accuracy for row in self._records]
         if self._records and self._expected_has_lr:
             series["learning_rate"] = [row.learning_rate for row in self._records]
         if self._records and self._expected_has_duration:
@@ -380,15 +381,24 @@ class TrainingHistory(Sequence[EpochMetrics]):
                     f"TrainingHistory epoch entry {idx} missing required 'epoch' or 'train_loss'."
                 )
             try:
+                raw_t_metrics = entry.get("train_metrics")
+                raw_t_acc = entry.get("train_accuracy")
+                passed_t_acc = (
+                    None
+                    if isinstance(raw_t_metrics, Mapping)
+                    and "accuracy" not in raw_t_metrics
+                    and raw_t_acc == 0.0
+                    else raw_t_acc
+                )
                 history.record(
                     entry["epoch"],
                     train_loss=entry["train_loss"],
-                    train_accuracy=entry.get("train_accuracy"),
+                    train_accuracy=passed_t_acc,
                     val_loss=entry.get("val_loss"),
                     val_accuracy=entry.get("val_accuracy"),
                     learning_rate=entry.get("learning_rate"),
                     epoch_duration_seconds=entry.get("epoch_duration_seconds"),
-                    train_metrics=entry.get("train_metrics"),
+                    train_metrics=raw_t_metrics,
                     val_metrics=entry.get("val_metrics"),
                     custom_metrics=entry.get("custom_metrics"),
                 )

@@ -1,6 +1,6 @@
 # UVM — Development Roadmap
 
-**Document Status:** `UVM Core v0.1` & `UVM GPU Foundation` Merged on `main`; `UVM Core v0.2` Implemented on `uvm/core2` (CPU Validated, CUDA Pending)  
+**Document Status:** `UVM Core v0.1` & `UVM GPU Foundation` Merged on `main`; `UVM Core v0.2` Implemented on `uvm/core2` (Tesla T4 Validated @ `1f70ed5`; Pre-Merge Stabilization Recheck Required)  
 **Versioning Policy:** Development goals are tracked by named **Milestones**. Shipped software releases follow **Semantic Versioning** (`v0.1.0`, `v0.2.0`, `v1.0.0`, etc.). Milestone names describe development goals; release versions describe actual released software.  
 **Governance Rule:** Do not begin the next milestone until the current milestone has passed its acceptance criteria and received project-owner approval.
 
@@ -12,7 +12,7 @@
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | `v0.0.1-plan` (Docs & Repo Structure) | `Completed (Approved)` |
 | 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (CPU Validated, CUDA Pending)` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (Tesla T4 Verified @ 1f70ed5; Stabilization Recheck)` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
 | 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
@@ -82,7 +82,7 @@
 
 ## 3. UVM Core v0.2
 
-- **Completion Status:** `Implemented on uvm/core2 (CPU Validated, CUDA Pending)`
+- **Completion Status:** `Implemented on uvm/core2 (Tesla T4 Verified @ 1f70ed5; Stabilization Recheck)`
 - **Target Release:** `v0.2.0`
 - **Objectives:**
   - Expand the core engine for deep-network training stability, normalization, residual connectivity, learning-rate scheduling, gradient clipping, callbacks, history tracking, and strict reproducibility controls.

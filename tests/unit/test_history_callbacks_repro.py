@@ -12,6 +12,7 @@ import torch
 from uvm.core import (
     UVMCheckpointError,
     UVMConfigError,
+    UVMDeviceError,
     UVMNumericalError,
     capture_reproducibility_metadata,
     compute_experiment_config_hash,
@@ -35,6 +36,8 @@ from uvm.training import (
     ModelCheckpoint,
     ProgressLogger,
     TrainingHistory,
+    load_checkpoint,
+    save_checkpoint,
 )
 
 
@@ -327,3 +330,98 @@ def test_reproducibility_rng_state_shuffle_and_metadata(tmp_path: Path) -> None:
         normalize_experiment_config({"bad": float("nan")})
     with pytest.raises(UVMConfigError):
         deterministic_shuffle_indices(10, seed=1, generator=create_generator(1))
+
+
+@pytest.mark.unit
+def test_training_history_val_loss_without_val_accuracy_omits_accuracy_series() -> None:
+    history = TrainingHistory()
+    history.record(1, train_loss=1.0, val_loss=0.9)
+    history.record(2, train_loss=0.8, val_loss=0.7)
+
+    exported = history.to_dict()
+    assert "val_loss" in exported["series"]
+    assert "val_accuracy" not in exported["series"]
+    assert exported["series"]["val_loss"] == pytest.approx([0.9, 0.7])
+    with pytest.raises(UVMConfigError):
+        history.get_series("val_accuracy")
+
+    reconstructed = TrainingHistory.from_dict(exported)
+    assert reconstructed.to_dict() == exported
+
+
+@pytest.mark.unit
+def test_cross_device_rng_restoration_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = Linear(4, 2)
+    opt = SGD(model.parameters(), lr=0.05)
+    set_seed(99)
+    cpu_rng = get_rng_state()
+    expected_draw = float(torch.randn(1).item())
+
+    # 1. CPU checkpoint -> CPU (restore_rng=True)
+    cpu_ckpt = tmp_path / "cpu.pt"
+    save_checkpoint(
+        cpu_ckpt,
+        model,
+        model_id="cpu_rng",
+        task="cls",
+        architecture_name="Linear",
+        architecture_config={"in": 4, "out": 2},
+        optimizer=opt,
+        rng_state=cpu_rng,
+    )
+    loaded_cpu = load_checkpoint(cpu_ckpt, Linear(4, 2), restore_rng=True)
+    assert loaded_cpu["rng_restore_status"] == {
+        "python": True,
+        "numpy": True,
+        "torch_cpu": True,
+        "torch_cuda": False,
+    }
+    assert float(torch.randn(1).item()) == pytest.approx(expected_draw)
+
+    # 2. CUDA checkpoint payload loaded onto CPU-only host
+    monkeypatch.setattr("uvm.core.reproducibility.is_cuda_available", lambda: False)
+    cuda_rng_payload = dict(cpu_rng)
+    cuda_rng_payload["torch_cuda_rng_state_all"] = [torch.tensor([1, 2, 3, 4], dtype=torch.uint8)]
+    cuda_ckpt = tmp_path / "cuda_like.pt"
+    save_checkpoint(
+        cuda_ckpt,
+        model,
+        model_id="cuda_rng",
+        task="cls",
+        architecture_name="Linear",
+        architecture_config={"in": 4, "out": 2},
+        optimizer=opt,
+        rng_state=cuda_rng_payload,
+    )
+
+    # Portable model + optimizer load with restore_rng=False succeeds
+    reloaded_portable = Linear(4, 2)
+    reloaded_opt = SGD(reloaded_portable.parameters(), lr=0.1)
+    payload_no_rng = load_checkpoint(
+        cuda_ckpt, reloaded_portable, optimizer=reloaded_opt, restore_rng=False
+    )
+    assert reloaded_opt.get_lr() == pytest.approx(0.05)
+    assert "rng_restore_status" not in payload_no_rng
+
+    # Strict default restore_rng=True fails loudly instead of silently dropping CUDA RNG
+    with pytest.raises(UVMDeviceError):
+        load_checkpoint(cuda_ckpt, Linear(4, 2), restore_rng=True)
+
+    # Opt-in allow_partial_cuda_rng_restore=True restores CPU/Python/NumPy RNG transparently
+    torch.randn(3)  # advance global CPU RNG first
+    payload_partial = load_checkpoint(
+        cuda_ckpt,
+        Linear(4, 2),
+        restore_rng=True,
+        allow_partial_cuda_rng_restore=True,
+    )
+    assert payload_partial["rng_restore_status"] == {
+        "python": True,
+        "numpy": True,
+        "torch_cpu": True,
+        "torch_cuda": False,
+    }
+    assert float(torch.randn(1).item()) == pytest.approx(expected_draw)

@@ -1,7 +1,7 @@
 # UVM Core v0.2 — Component & Training Stability Guide
 
 **Milestone:** `UVM Core v0.2` (`v0.2.0-dev` on branch `uvm/core2`)  
-**Status:** Implemented & CPU-Validated (Physical CUDA Verification on Google Colab Tesla T4 Pending)  
+**Status:** CPU Validated & Physical Google Colab Tesla T4 Validated at `1f70ed5` (`98 passed`, `24 CUDA passed`); Pre-Merge Stabilization Applied (Final CUDA Recheck Pending)  
 
 ---
 
@@ -31,21 +31,23 @@ All Core v0.2 modules preserve UVM's strict separation rules:
 
 ### D. Learning-Rate Schedulers (`uvm.training.schedulers`)
 - **Implementations:** `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR` (all inheriting `LRScheduler`).
-- **Stepping Contract:** `Trainer.fit(..., scheduler=..., scheduler_step_on="epoch")` steps once per epoch at epoch end (default) or once per batch update when `scheduler_step_on="batch"`.
-- **Boundary Note:** `CosineAnnealingLR` clamps `progress = min(max(epoch, 0), T_max) / T_max`, avoiding zero-division bugs past `T_max`. `state_dict()` / `load_state_dict()` preserve `base_lr`, `last_epoch`, and sync `optimizer.set_lr(...)`.
+- **Stepping Contract:** `Trainer.fit(..., scheduler=..., scheduler_step_on="epoch")` steps once per epoch at epoch end (default), recording the epoch's active LR in `EpochMetrics.learning_rate` before advancing; when `scheduler_step_on="batch"`, `BatchMetrics.learning_rate` records each batch's LR before stepping and `EpochMetrics.learning_rate` records the post-batch final LR of that epoch.
+- **Boundary Note:** `CosineAnnealingLR` clamps `progress = min(max(epoch, 0), T_max) / T_max`, avoiding zero-division bugs past `T_max`, and validates `eta_min <= base_lr` before mutating optimizer LR. `state_dict()` / `load_state_dict()` preserve `base_lr`, `last_epoch`, and sync `optimizer.set_lr(...)`.
 
 ### E. Gradient Clipping (`uvm.training.clipping`)
 - `clip_grad_norm_(parameters, max_norm, norm_type=2.0, *, error_if_nonfinite=True) -> GradNormStats`
 - `clip_grad_value_(parameters, clip_value, *, error_if_nonfinite=True) -> GradValueStats`
 - Skips frozen / `grad is None` parameters, returns exact clipping statistics, and raises `UVMNumericalError` before modifying any gradient if `NaN`/`Inf` is present.
+- **Deferred Technical Debt:** `clip_grad_value_` currently performs per-tensor `.item()` checks rather than a single stacked GPU reduction.
 
 ### F. `TrainingHistory` (`uvm.training.history`) & Callbacks (`uvm.training.callbacks`)
-- `TrainingHistory`: Implements `Sequence[EpochMetrics]` (`len`, indexing, iteration), tracks losses, accuracies, LR, epoch durations, arbitrary custom scalar metrics, schema-consistency validation, `get_series()`, `best_epoch()`, `to_dict()`, and atomic `save()` / `load()`.
-- `CallbackList` & Built-ins (`EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`): Deterministic ordered dispatch over `on_train_{begin,end}`, `on_epoch_{begin,end}`, and `on_batch_{begin,end}`; full `state_dict()` support; unmodified exception propagation; zero hidden mutation of model weights or optimizer LR.
+- `TrainingHistory`: Implements `Sequence[EpochMetrics]` (`len`, indexing, iteration), tracks losses, accuracies, LR, epoch durations, arbitrary custom scalar metrics, schema-consistency validation, `get_series()`, `best_epoch()`, `to_dict()` (omitting `val_accuracy` series when never recorded), and atomic `save()` / `load()`.
+- `CallbackList` & Built-ins (`EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`): Deterministic ordered dispatch over `on_train_{begin,end}`, `on_epoch_{begin,end}`, and `on_batch_{begin,end}`; full `state_dict()` support; unmodified exception propagation (if an exception aborts training, `on_train_end` is skipped intentionally rather than masking the error); zero hidden mutation of model weights or optimizer LR.
 
 ### G. Reproducibility & Checkpoints (`uvm.core.reproducibility`, `uvm.training.checkpoint`)
-- Added `get_rng_state()`, `set_rng_state()`, `create_generator()`, `deterministic_shuffle_indices()`, `normalize_experiment_config()`, `compute_experiment_config_hash()`, and `capture_reproducibility_metadata()`.
+- Added `get_rng_state()`, `set_rng_state(state, *, allow_partial_cuda_restore=False)`, `create_generator()`, `deterministic_shuffle_indices()`, `normalize_experiment_config()`, `compute_experiment_config_hash()`, and `capture_reproducibility_metadata()`.
 - `CHECKPOINT_FORMAT_VERSION = 2` (`SUPPORTED_CHECKPOINT_FORMAT_VERSIONS = (1, 2)`) stays backward-compatible with `v0.1.0` checkpoints while storing optional scheduler, history, RNG (`weights_only=True` safe), and experiment config metadata.
+- **Portability vs. Exact RNG Continuation:** `load_checkpoint(..., restore_rng=False)` portably transfers model, optimizer, and scheduler state across `CPU <-> CUDA`. Calling `load_checkpoint(..., restore_rng=True)` on a CUDA-saved checkpoint when CUDA is unavailable raises `UVMDeviceError` by default unless `allow_partial_cuda_rng_restore=True` is passed explicitly (which restores Python/NumPy/PyTorch CPU RNGs and reports `rng_restore_status["torch_cuda"] = False`).
 - **Explicit Limitation:** Bitwise determinism is **not** guaranteed across different CPU/GPU hardware, CPU vs. CUDA, or PyTorch ops lacking deterministic GPU kernels (`warn_only=True`).
 
 ---
@@ -70,10 +72,10 @@ Run the end-to-end Core v0.2 script locally on CPU:
 .\.venv\Scripts\python.exe examples/train_core_v0_2.py --device cpu --epochs 6
 ```
 
-Run physical GPU validation on Google Colab (Tesla T4):
+Run physical GPU validation on Google Colab (Tesla T4), preserving Colab's preinstalled CUDA PyTorch build after checking dev dependencies:
 ```bash
-git fetch origin && git checkout uvm/core2
-pip install -e ".[dev]" --no-deps
+git fetch origin && git checkout uvm/core2 && git pull --ff-only origin uvm/core2
+pip install -e . --no-deps  # after confirming pytest, ruff, mypy are installed
 pytest -m cuda -v
 pytest -v
 ruff check .

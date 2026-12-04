@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main`. **UVM Core v0.2** is implemented on branch `uvm/core2` (CPU validation green; physical CUDA verification on Colab Tesla T4 and owner review pending). **UVM Foundation** is approved and closed.
+> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main`. **UVM Core v0.2** is implemented on branch `uvm/core2` (validated locally on CPU and on Google Colab Tesla T4 at `1f70ed5`; pre-merge stabilization fixes on `uvm/core2` await final CUDA re-check and owner review). **UVM Foundation** is approved and closed.
 
 ---
 
@@ -22,7 +22,7 @@ Milestone names describe development goals; released software uses semantic vers
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
 | 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (CPU Validated, CUDA Pending)` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (Tesla T4 Verified @ 1f70ed5; Stabilization Recheck)` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
 | 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
