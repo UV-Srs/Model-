@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import torch
 
-from uvm.core.device import resolve_device
+from uvm.core.device import normalize_device, resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMDeviceError
 
 
@@ -139,13 +139,16 @@ class UVMParameter:
         non_blocking: bool = False,
     ) -> UVMParameter:
         """Move and/or cast the parameter as a leaf tensor, preserving no-ops."""
-        target_device = resolve_device(device) if device is not None else self._data.device
+        target_device = (
+            resolve_device(device) if device is not None else normalize_device(self._data.device)
+        )
         target_dtype = dtype if dtype is not None else self._data.dtype
         if self._data.requires_grad and not target_dtype.is_floating_point:
             raise UVMConfigError(
                 f"Cannot cast trainable parameter to non-floating dtype {target_dtype}."
             )
-        if target_device == self._data.device and target_dtype == self._data.dtype:
+        current_device = normalize_device(self._data.device)
+        if target_device == current_device and target_dtype == self._data.dtype:
             return self
         try:
             moved = self._data.detach().to(

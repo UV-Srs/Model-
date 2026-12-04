@@ -50,8 +50,9 @@ trained_models/
 ## 3. UVM Device & CUDA Infrastructure (`v0.1.0` + `uvm/gpu-foundation`)
 
 ### Implemented Capabilities
-- **Strict Selection & Optional Fallback (`uvm.core.device.resolve_device`):**
-  - `device=None` or `"auto"` selects `"cuda"` when available and falls back to `"cpu"`.
+- **Strict Selection, Canonical Normalization & Optional Fallback (`uvm.core.device`):**
+  - `normalize_device` and `devices_match` normalize `"cuda"` (unindexed) to `cuda:<current_device>` when CUDA is available, keep `"cpu"` canonical as `torch.device("cpu")`, and preserve explicit indices (e.g., `"cuda:0"`, `"cuda:1"`) without changing global CUDA state.
+  - `device=None` or `"auto"` selects canonical `cuda:<current_device>` when available and falls back to `"cpu"`.
   - Explicit `"cuda[:idx]"` validates `torch.cuda.is_available()` and index bounds, raising `UVMDeviceError` when unavailable—unless `allow_cpu_fallback=True` is passed explicitly.
 - **Rich Telemetry (`get_device_info`):**
   - Reports PyTorch version, `cuda_built_version`, `cuda_available`, `cuda_device_count`, `cudnn_available`, `cudnn_version`, and (on CUDA) `device_name`, `total_memory_bytes`, `compute_capability`, and `multi_processor_count`.

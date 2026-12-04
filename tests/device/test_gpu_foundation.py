@@ -12,6 +12,7 @@ from uvm.core import (
     UVMDeviceError,
     UVMModule,
     UVMParameter,
+    devices_match,
     empty_cuda_cache,
     ensure_model_and_tensors_on_same_device,
     ensure_module_device,
@@ -20,6 +21,7 @@ from uvm.core import (
     get_module_device,
     is_cuda_available,
     move_to_device,
+    normalize_device,
     reset_cuda_peak_memory_stats,
     resolve_device,
     set_seed,
@@ -28,7 +30,7 @@ from uvm.data import make_synthetic_digit_batches
 from uvm.evaluation import evaluate_classifier
 from uvm.layers import CrossEntropyLoss, Linear
 from uvm.ops import conv2d, linear, max_pool2d, relu
-from uvm.training import SGD, Adam, Trainer, load_checkpoint, save_checkpoint
+from uvm.training import SGD, Adam, Trainer, load_checkpoint, save_checkpoint, train_one_epoch
 
 
 class _EmptyModule(UVMModule):
@@ -73,6 +75,77 @@ def test_device_fallback_and_consistency_helpers() -> None:
     # Safe no-ops on CPU-only host
     reset_cuda_peak_memory_stats("cpu")
     empty_cuda_cache()
+
+
+@pytest.mark.unit
+def test_device_normalization_and_explicit_indices_with_mocked_cuda(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulate a 2-GPU host whose active current device is GPU 1 (without altering real state)
+    monkeypatch.setattr("uvm.core.device.is_cuda_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+
+    assert normalize_device("cpu") == torch.device("cpu")
+    assert normalize_device("cuda") == torch.device("cuda", 1)
+    assert normalize_device(torch.device("cuda")) == torch.device("cuda", 1)
+    assert normalize_device("cuda:0") == torch.device("cuda", 0)
+    assert normalize_device("cuda:1") == torch.device("cuda", 1)
+
+    assert resolve_device("cuda") == torch.device("cuda", 1)
+    assert resolve_device("auto") == torch.device("cuda", 1)
+    # Explicit cuda:0 must NOT be silently converted to current device (cuda:1)
+    assert resolve_device("cuda:0") == torch.device("cuda", 0)
+
+    assert devices_match("cuda", "cuda:1") is True
+    assert devices_match("cuda", "cuda:0") is False
+    assert devices_match("cpu", "cuda:0") is False
+
+    # Simulate single-GPU default (current_device == 0): cuda and cuda:0 match identically
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert resolve_device("cuda") == torch.device("cuda", 0)
+    assert resolve_device("cuda:0") == torch.device("cuda", 0)
+    assert devices_match("cuda", "cuda:0") is True
+    assert devices_match(torch.device("cuda"), torch.device("cuda", 0)) is True
+
+    with pytest.raises(UVMDeviceError):
+        resolve_device("cuda:1")
+
+    # CPU model must fail validation against CUDA target
+    cpu_layer = Linear(4, 3, device="cpu")
+    with pytest.raises(UVMDeviceError):
+        ensure_module_device(cpu_layer, "cuda")
+
+
+@pytest.mark.cuda
+def test_cuda_and_cuda0_equivalence_in_training_and_eval() -> None:
+    dev_unindexed = resolve_device("cuda")
+    dev_indexed = resolve_device(f"cuda:{torch.cuda.current_device()}")
+    assert dev_unindexed == dev_indexed
+    assert devices_match("cuda", f"cuda:{torch.cuda.current_device()}") is True
+    assert devices_match("cpu", "cuda") is False
+
+    model = UVMMnistCNN(in_channels=1, num_classes=10, base_channels=8, hidden_dim=32).to(
+        dev_indexed
+    )
+    assert get_module_device(model) == dev_indexed
+    assert ensure_module_device(model, "cuda") == dev_indexed
+    assert ensure_module_device(model, torch.device("cuda")) == dev_indexed
+
+    batches = make_synthetic_digit_batches(samples_per_class=3, batch_size=15, seed=7)
+    x_cuda = move_to_device(batches[0][0], "cuda")
+    assert ensure_model_and_tensors_on_same_device(model, x_cuda) == dev_indexed
+
+    criterion = CrossEntropyLoss()
+    opt = Adam(model.parameters(), lr=1e-3)
+    # Model is on cuda:0 while requested device is "cuda"
+    loss, _ = train_one_epoch(model, criterion, opt, batches, device="cuda")
+    assert loss >= 0.0
+    trainer = Trainer(model, criterion, opt, device="cuda")
+    trainer.fit(batches, epochs=1, val_loader=batches)
+    res = evaluate_classifier(model, criterion, batches, device="cuda")
+    assert res.num_samples == sum(int(y.shape[0]) for _, y in batches)
 
 
 @pytest.mark.cuda

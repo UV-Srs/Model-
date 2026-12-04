@@ -30,7 +30,7 @@ from typing import Any, Self
 
 import torch
 
-from uvm.core.device import resolve_device
+from uvm.core.device import normalize_device, resolve_device
 from uvm.core.exceptions import UVMCheckpointError, UVMConfigError, UVMDeviceError
 from uvm.core.parameter import UVMParameter
 
@@ -252,10 +252,12 @@ class UVMModule:
                     param.to(device=resolved, dtype=dtype, non_blocking=non_blocking)
             for buf_name, buf in list(module._buffers.items()):
                 if buf is not None:
-                    target_device = resolved if resolved is not None else buf.device
+                    target_device = (
+                        resolved if resolved is not None else normalize_device(buf.device)
+                    )
                     use_cast = dtype is not None and buf.is_floating_point()
                     target_dtype = dtype if use_cast else buf.dtype
-                    if target_device == buf.device and target_dtype == buf.dtype:
+                    if target_device == normalize_device(buf.device) and target_dtype == buf.dtype:
                         continue
                     try:
                         module._buffers[buf_name] = buf.detach().to(

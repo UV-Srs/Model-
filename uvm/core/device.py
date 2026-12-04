@@ -1,18 +1,22 @@
-"""Device resolution, CUDA memory monitoring, and safe device transfer utilities.
+"""Device resolution, normalization, CUDA telemetry, and safe transfer utilities.
 
 Purpose:
-    Centralize CPU and CUDA device selection, model/tensor device consistency checks,
-    CUDA memory telemetry, optional CPU fallback, and OOM-safe tensor/module transfers.
+    Centralize CPU and CUDA device selection, canonical device normalization
+    (mapping ``cuda`` to ``cuda:<current_device>`` when CUDA is available),
+    model/tensor device consistency checks, CUDA memory telemetry, optional CPU
+    fallback, and OOM-safe tensor/module transfers.
 
 Public Interfaces:
-    ``is_cuda_available``, ``resolve_device``, ``get_device_info``, ``ensure_same_device``,
+    ``is_cuda_available``, ``normalize_device``, ``devices_match``,
+    ``resolve_device``, ``get_device_info``, ``ensure_same_device``,
     ``get_cuda_memory_stats``, ``reset_cuda_peak_memory_stats``, ``empty_cuda_cache``,
     ``get_module_device``, ``ensure_module_device``,
     ``ensure_model_and_tensors_on_same_device``, ``move_to_device``.
 
 Inputs & Outputs:
     Accepts ``str | torch.device | None`` specs (``"auto"``, ``"cpu"``, ``"cuda[:idx]"``)
-    and returns validated ``torch.device`` instances, telemetry dicts, or transferred objects.
+    and returns canonical ``torch.device`` instances, telemetry dicts, or transferred
+    objects.
 
 Dependencies:
     ``platform``, ``typing``, ``torch``, ``uvm.core.exceptions``.
@@ -47,31 +51,7 @@ def is_cuda_available() -> bool:
     return bool(torch.cuda.is_available())
 
 
-def resolve_device(
-    device: str | torch.device | None = None,
-    *,
-    allow_cpu_fallback: bool = False,
-) -> torch.device:
-    """Resolve and validate a target execution device.
-
-    Args:
-        device: Target device specification. ``None`` or ``"auto"`` selects CUDA if
-            available and falls back to CPU. Explicit ``"cpu"`` or ``"cuda[:index]"``
-            requests are validated strictly unless ``allow_cpu_fallback=True``.
-        allow_cpu_fallback: When ``True`` and an explicit CUDA request cannot be
-            satisfied because CUDA is unavailable, falls back to ``torch.device("cpu")``
-            instead of raising ``UVMDeviceError``.
-
-    Returns:
-        Validated ``torch.device`` instance.
-
-    Raises:
-        UVMDeviceError: If the device specification is unsupported, malformed, or
-            explicitly requests CUDA when unavailable (and ``allow_cpu_fallback=False``).
-    """
-    if device is None or (isinstance(device, str) and device.strip().lower() == "auto"):
-        return torch.device("cuda") if is_cuda_available() else torch.device("cpu")
-
+def _parse_device_spec(device: str | torch.device) -> torch.device:
     if isinstance(device, str):
         spec = device.strip()
         if not spec:
@@ -87,26 +67,81 @@ def resolve_device(
             f"Unsupported device type {type(device).__name__}; expected str, torch.device, or None."
         )
 
+    if target.type not in {"cpu", "cuda"}:
+        raise UVMDeviceError(
+            f"Unsupported device type {target.type!r}; UVM currently supports 'cpu' and 'cuda'."
+        )
+    return target
+
+
+def normalize_device(device: str | torch.device) -> torch.device:
+    """Normalize a CPU or CUDA device specification to its canonical ``torch.device``.
+
+    - ``"cpu"`` / ``torch.device("cpu", ...)`` normalizes to ``torch.device("cpu")``.
+    - ``"cuda"`` (with ``index is None``) normalizes to ``torch.device("cuda", current_device)``
+      when CUDA is available, without altering the user's global active CUDA device.
+    - Explicit ``"cuda:<idx>"`` preserves its requested index.
+    """
+    target = _parse_device_spec(device)
+    if target.type == "cpu":
+        return torch.device("cpu")
+    if target.index is not None:
+        return torch.device("cuda", target.index)
+    if is_cuda_available():
+        return torch.device("cuda", int(torch.cuda.current_device()))
+    return torch.device("cuda")
+
+
+def devices_match(lhs: str | torch.device, rhs: str | torch.device) -> bool:
+    """Return True if two device specifications refer to the same canonical device."""
+    return normalize_device(lhs) == normalize_device(rhs)
+
+
+def resolve_device(
+    device: str | torch.device | None = None,
+    *,
+    allow_cpu_fallback: bool = False,
+) -> torch.device:
+    """Resolve, validate, and normalize a target execution device.
+
+    Args:
+        device: Target device specification. ``None`` or ``"auto"`` selects the active
+            CUDA device (canonicalized to ``cuda:<idx>``) if available, otherwise CPU.
+            Explicit ``"cpu"`` or ``"cuda[:index]"`` requests are validated strictly
+            unless ``allow_cpu_fallback=True``.
+        allow_cpu_fallback: When ``True`` and an explicit CUDA request cannot be
+            satisfied because CUDA is unavailable, falls back to ``torch.device("cpu")``
+            instead of raising ``UVMDeviceError``.
+
+    Returns:
+        Canonical validated ``torch.device`` instance.
+
+    Raises:
+        UVMDeviceError: If the device specification is unsupported, malformed, or
+            explicitly requests CUDA when unavailable (and ``allow_cpu_fallback=False``).
+    """
+    if device is None or (isinstance(device, str) and device.strip().lower() == "auto"):
+        if is_cuda_available():
+            return torch.device("cuda", int(torch.cuda.current_device()))
+        return torch.device("cpu")
+
+    target = _parse_device_spec(device)
     if target.type == "cpu":
         return torch.device("cpu")
 
-    if target.type == "cuda":
-        if not is_cuda_available():
-            if allow_cpu_fallback:
-                return torch.device("cpu")
-            raise UVMDeviceError(
-                f"CUDA device {target} requested, but torch.cuda.is_available() is False."
-            )
-        device_count = torch.cuda.device_count()
-        if target.index is not None and not (0 <= target.index < device_count):
-            raise UVMDeviceError(
-                f"CUDA device index {target.index} out of range (available count: {device_count})."
-            )
-        return target
+    if not is_cuda_available():
+        if allow_cpu_fallback:
+            return torch.device("cpu")
+        raise UVMDeviceError(
+            f"CUDA device {target} requested, but torch.cuda.is_available() is False."
+        )
 
-    raise UVMDeviceError(
-        f"Unsupported device type {target.type!r}; UVM currently supports 'cpu' and 'cuda'."
-    )
+    device_count = int(torch.cuda.device_count())
+    if target.index is not None and not (0 <= target.index < device_count):
+        raise UVMDeviceError(
+            f"CUDA device index {target.index} out of range (available count: {device_count})."
+        )
+    return normalize_device(target)
 
 
 def get_device_info(device: str | torch.device | None = None) -> dict[str, Any]:
@@ -184,40 +219,42 @@ def empty_cuda_cache() -> None:
 
 
 def ensure_same_device(*tensors: torch.Tensor) -> torch.device:
-    """Validate that one or more tensors reside on the same device.
+    """Validate that one or more tensors reside on the same canonical device.
 
     Args:
         *tensors: Tensors whose devices must match.
 
     Returns:
-        The common ``torch.device``.
+        The common canonical ``torch.device``.
 
     Raises:
         UVMDeviceError: If no tensors are given or any tensors reside on different devices.
     """
     if not tensors:
         raise UVMDeviceError("ensure_same_device requires at least one tensor.")
-    expected = tensors[0].device
+    expected = normalize_device(tensors[0].device)
     for idx, tensor in enumerate(tensors[1:], start=1):
-        if tensor.device != expected:
+        actual = normalize_device(tensor.device)
+        if actual != expected:
             raise UVMDeviceError(
-                f"Device mismatch: tensor 0 is on {expected}, but tensor {idx} is on "
-                f"{tensor.device}."
+                f"Device mismatch: tensor 0 is on {expected}, but tensor {idx} is on {actual}."
             )
     return expected
 
 
 def get_module_device(module: UVMModule) -> torch.device | None:
-    """Return the unique device of all parameters and buffers in ``module``, or ``None`` if empty.
+    """Return the canonical device of all parameters/buffers in ``module``, or ``None`` if empty.
 
     Raises:
         UVMDeviceError: If parameters or buffers are split across multiple devices.
     """
     devices: list[tuple[str, torch.device]] = [
-        (f"param:{name}", param.device) for name, param in module.named_parameters()
+        (f"param:{name}", normalize_device(param.device))
+        for name, param in module.named_parameters()
     ]
     devices.extend(
-        (f"buffer:{name}", buf.device) for name, buf in module.named_buffers()
+        (f"buffer:{name}", normalize_device(buf.device))
+        for name, buf in module.named_buffers()
     )
     if not devices:
         return None
@@ -235,7 +272,7 @@ def ensure_module_device(
     module: UVMModule,
     expected_device: str | torch.device | None = None,
 ) -> torch.device:
-    """Validate that all parameters/buffers of ``module`` reside on one expected device."""
+    """Validate that all parameters/buffers of ``module`` reside on one canonical device."""
     actual = get_module_device(module)
     if expected_device is None:
         return actual if actual is not None else resolve_device("auto")
@@ -280,7 +317,7 @@ def move_to_device(
     target = resolve_device(device)
     try:
         if isinstance(obj, torch.Tensor):
-            if obj.device == target:
+            if normalize_device(obj.device) == target:
                 return obj
             return obj.to(device=target, non_blocking=non_blocking)  # type: ignore[return-value]
         if isinstance(obj, UVMParameter):

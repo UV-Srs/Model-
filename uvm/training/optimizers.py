@@ -30,7 +30,7 @@ from typing import Any, Self
 
 import torch
 
-from uvm.core.device import resolve_device
+from uvm.core.device import devices_match, normalize_device, resolve_device
 from uvm.core.exceptions import (
     UVMCheckpointError,
     UVMConfigError,
@@ -87,7 +87,7 @@ class Optimizer:
         target = resolve_device(device)
         for idx, param_state in self.state.items():
             for key, val in list(param_state.items()):
-                if isinstance(val, torch.Tensor) and val.device != target:
+                if isinstance(val, torch.Tensor) and normalize_device(val.device) != target:
                     try:
                         param_state[key] = val.detach().to(device=target).clone()
                     except torch.cuda.OutOfMemoryError as exc:
@@ -202,7 +202,7 @@ class SGD(Optimizer):
                 if not param.requires_grad or param.grad is None:
                     continue
                 grad = param.grad
-                if grad.device != param.device:
+                if not devices_match(grad.device, param.device):
                     raise UVMDeviceError(
                         f"Device mismatch in SGD at param {idx}: parameter is on {param.device}, "
                         f"grad is on {grad.device}."
@@ -223,7 +223,7 @@ class SGD(Optimizer):
                         buf = update.detach().clone()
                         param_state["momentum_buffer"] = buf
                     else:
-                        if buf.device != param.device:
+                        if not devices_match(buf.device, param.device):
                             raise UVMDeviceError(
                                 f"Device mismatch in SGD momentum_buffer at param {idx}: "
                                 f"buffer is on {buf.device}, param is on {param.device}. "
@@ -281,7 +281,7 @@ class Adam(Optimizer):
                 if not param.requires_grad or param.grad is None:
                     continue
                 grad = param.grad
-                if grad.device != param.device:
+                if not devices_match(grad.device, param.device):
                     raise UVMDeviceError(
                         f"Device mismatch in Adam at param {idx}: parameter is on {param.device}, "
                         f"grad is on {grad.device}."
@@ -305,7 +305,9 @@ class Adam(Optimizer):
                 param_state["step"] = step_num
                 exp_avg: torch.Tensor = param_state["exp_avg"]
                 exp_avg_sq: torch.Tensor = param_state["exp_avg_sq"]
-                if exp_avg.device != param.device or exp_avg_sq.device != param.device:
+                if not devices_match(exp_avg.device, param.device) or not devices_match(
+                    exp_avg_sq.device, param.device
+                ):
                     raise UVMDeviceError(
                         f"Device mismatch in Adam state at param {idx}: "
                         f"exp_avg={exp_avg.device}, exp_avg_sq={exp_avg_sq.device}, "

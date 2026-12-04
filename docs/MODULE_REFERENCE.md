@@ -16,6 +16,7 @@ This document describes **only implemented modules** present in `v0.1.0`. Every 
 - **Purpose:** Centralized CPU/CUDA device resolution, CUDA memory telemetry, model/tensor consistency checks, and OOM-safe device transfers.
 - **Public Interfaces:**
   - `is_cuda_available() -> bool`
+  - `normalize_device(device) -> torch.device`, `devices_match(lhs, rhs) -> bool`
   - `resolve_device(device=None, *, allow_cpu_fallback=False) -> torch.device`
   - `get_device_info(device=None) -> dict[str, Any]`
   - `get_cuda_memory_stats(device=None) -> dict[str, int]`, `reset_cuda_peak_memory_stats(device=None)`, `empty_cuda_cache()`

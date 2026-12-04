@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - **Milestone: UVM GPU Foundation (`uvm/gpu-foundation`):**
-  - Extended `uvm.core.device` with `allow_cpu_fallback`, CUDA memory telemetry (`get_cuda_memory_stats`, `reset_cuda_peak_memory_stats`, `empty_cuda_cache`), module/tensor device consistency validators (`get_module_device`, `ensure_module_device`, `ensure_model_and_tensors_on_same_device`), OOM-safe `move_to_device`, and expanded `get_device_info` hardware metadata.
+  - Extended `uvm.core.device` with `normalize_device`, `devices_match`, `allow_cpu_fallback`, CUDA memory telemetry (`get_cuda_memory_stats`, `reset_cuda_peak_memory_stats`, `empty_cuda_cache`), module/tensor device consistency validators (`get_module_device`, `ensure_module_device`, `ensure_model_and_tensors_on_same_device`), OOM-safe `move_to_device`, and expanded `get_device_info` hardware metadata.
   - Added `Optimizer.to(device)` and per-parameter gradient/state device validation in `SGD` and `Adam`; updated `Trainer`, `evaluate_classifier`, and `load_checkpoint(..., device=...)` for seamless cross-device execution and CPU/CUDA consistency.
   - Updated `UVMParameter.to` and `UVMModule.to` with `non_blocking` support, OOM error wrapping (`UVMDeviceError`), and no-op gradient preservation; updated `set_seed(..., deterministic=True)` to configure `torch.backends.cudnn` determinism when CUDA is available.
   - Added [tests/device/test_gpu_foundation.py](tests/device/test_gpu_foundation.py) and [examples/train_gpu_foundation.py](examples/train_gpu_foundation.py).

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from uvm.core import is_cuda_available, set_seed
+from uvm.core import is_cuda_available, resolve_device, set_seed
 
 
 @pytest.fixture(autouse=True)
@@ -26,5 +26,5 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 @pytest.fixture(params=["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
 def device(request: pytest.FixtureRequest) -> torch.device:
-    """Parameterized execution device fixture covering CPU and optional CUDA."""
-    return torch.device(str(request.param))
+    """Parameterized execution device fixture covering CPU and canonical CUDA."""
+    return resolve_device(str(request.param))

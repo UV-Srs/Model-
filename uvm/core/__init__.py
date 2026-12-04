@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from uvm.core.device import (
+    devices_match,
     empty_cuda_cache,
     ensure_model_and_tensors_on_same_device,
     ensure_module_device,
@@ -12,6 +13,7 @@ from uvm.core.device import (
     get_module_device,
     is_cuda_available,
     move_to_device,
+    normalize_device,
     reset_cuda_peak_memory_stats,
     resolve_device,
 )
@@ -43,6 +45,7 @@ __all__ = [
     "UVMParameter",
     "UVMShapeError",
     "assert_finite",
+    "devices_match",
     "empty_cuda_cache",
     "ensure_model_and_tensors_on_same_device",
     "ensure_module_device",
@@ -53,6 +56,7 @@ __all__ = [
     "get_module_device",
     "is_cuda_available",
     "move_to_device",
+    "normalize_device",
     "parse_pair",
     "reset_cuda_peak_memory_stats",
     "resolve_device",
