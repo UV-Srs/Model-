@@ -71,17 +71,17 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 
 **Known Limitations (`uvm.ops`):**
 - `conv2d` materializes unfolded `im2col` patches (`(N, groups, H_out * W_out, C_in/g * kH * kW)`), trading higher peak memory for full UVM transparency and pure-tensor implementation.
-- `uvm.ops._validation.parse_pair` is an internal helper currently imported by `uvm.layers.conv` and `uvm.layers.pooling`.
+- `uvm/ops/_validation.py` remains solely as a thin backward-compatible re-export of `uvm.core.validation.parse_pair`.
 
 ---
 
 ## 3. `uvm.layers` — Stateful Layers & Initialization
 
-- **`uvm/layers/init.py`:** `zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_uniform_`, `xavier_normal_`, `kaiming_uniform_`, `kaiming_normal_` (all execute under `torch.no_grad()` on `UVMParameter` or `torch.Tensor`).
+- **`uvm/layers/init.py`:** `calculate_fan_in_and_fan_out`, `zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_uniform_`, `xavier_normal_`, `kaiming_uniform_`, `kaiming_normal_` (all execute under `torch.no_grad()` on `UVMParameter` or `torch.Tensor`).
 - **`Linear(in_features, out_features, bias=True, device=None, dtype=None)`:** Kaiming uniform weight + uniform fan-in bias.
 - **`Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1, bias=True, device=None, dtype=None)`:** Weight shape `(out_channels, in_channels // groups, kH, kW)`; Kaiming uniform weight + uniform fan-in bias.
 - **`ReLU()`:** Stateless `UVMModule` wrapping `uvm.ops.relu`.
-- **`Flatten(start_dim=1, end_dim=-1)` & `MaxPool2d(kernel_size, stride=None, padding=0)`:** Both currently reside in `uvm/layers/pooling.py`.
+- **`Flatten(start_dim=1, end_dim=-1)` (`uvm/layers/shape.py`) & `MaxPool2d(kernel_size, stride=None, padding=0)` (`uvm/layers/pooling.py`):** Separated into domain modules matching `uvm.ops` and re-exported by `uvm.layers`.
 - **`Sequential(*modules)`:** Ordered `UVMModule` container supporting `len()`, iteration, integer indexing, and sequential `forward()`.
 - **`CrossEntropyLoss(reduction="mean")`:** `UVMModule` wrapper around `uvm.ops.cross_entropy_loss`.
 
@@ -99,8 +99,8 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 - **Shapes:** `(N, in_channels, 28, 28) -> (N, num_classes)`. Rejects non-28x28 inputs with `UVMShapeError`.
 - **Public Methods:** `forward(x)`, `architecture_config() -> dict[str, Any]`.
 
-### `uvm/data/mnist.py`
-- **Public Interfaces:** `load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset(dataset_dir)`, `make_synthetic_digit_batches(...)`.
+### `uvm/data/mnist.py` & `uvm/data/synthetic.py`
+- **Public Interfaces:** Real IDX parsing (`load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset(dataset_dir)` in `uvm/data/mnist.py`) separated from deterministic offline pattern generation (`make_synthetic_digit_batches(...)` in `uvm/data/synthetic.py`), both re-exported from `uvm.data`.
 - **Error Conditions:** Raises `UVMDataValidationError` on missing IDX files, invalid magic numbers (`2051`/`2049`), truncated/corrupt byte lengths, or image/label count mismatches.
 - **Known Limitations:** No general ImageFolder/COCO/YOLO loaders or augmentations exist yet (scheduled for **UVM Trainer v0.1**).
 

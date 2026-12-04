@@ -42,34 +42,36 @@ flowchart TD
   - `device.py` -> `uvm.core.exceptions`
   - `identity.py` -> `uvm.core.exceptions`
   - `reproducibility.py` -> `uvm.core.exceptions` (`numpy`, `torch`)
+  - `validation.py` -> `uvm.core.exceptions` (`torch`)
   - `parameter.py` -> `uvm.core.device`, `uvm.core.exceptions`
   - `module.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.parameter`
 - `uvm.ops`:
-  - `_validation.py` -> `uvm.core.exceptions`
   - `activations.py` -> `uvm.core.exceptions`
   - `shape.py` -> `uvm.core.exceptions`
   - `linear.py` -> `uvm.core.device`, `uvm.core.exceptions`
-  - `conv.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.ops._validation`
-  - `pooling.py` -> `uvm.core.exceptions`, `uvm.ops._validation`
-  - `losses.py` -> `uvm.core.device`, `uvm.core.exceptions`
+  - `conv.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.validation`
+  - `pooling.py` -> `uvm.core.exceptions`, `uvm.core.validation`
+  - `losses.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.validation`
 - `uvm.layers`:
   - `init.py` -> `uvm.core.exceptions`, `uvm.core.parameter`
   - `activations.py` -> `uvm.core.module`, `uvm.ops.activations`
   - `containers.py` -> `uvm.core.exceptions`, `uvm.core.module`
   - `linear.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops.linear`
-  - `conv.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops._validation`, `uvm.ops.conv`
-  - `pooling.py` -> `uvm.core.*`, `uvm.ops._validation`, `uvm.ops.pooling`, `uvm.ops.shape`
+  - `conv.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops.conv`
+  - `pooling.py` -> `uvm.core.*`, `uvm.ops.pooling`
+  - `shape.py` -> `uvm.core.*`, `uvm.ops.shape`
   - `losses.py` -> `uvm.core.*`, `uvm.ops.losses`
 - `uvm.architectures`:
   - `mnist_cnn.py` -> `uvm.core.*`, `uvm.layers`
 - `uvm.data`:
-  - `mnist.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility`
+  - `mnist.py` -> `uvm.core.exceptions` (`numpy`, `torch`)
+  - `synthetic.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility` (`torch`)
 - `uvm.evaluation`:
-  - `evaluator.py` -> `uvm.core.*`, `uvm.layers.losses`, `uvm.ops.losses`
+  - `evaluator.py` -> `uvm.core.*`, `uvm.layers.losses`
 - `uvm.training`:
   - `optimizers.py` -> `uvm.core.exceptions`, `uvm.core.parameter`
   - `checkpoint.py` -> `uvm.core.exceptions`, `uvm.core.module`, `uvm.training.optimizers`
-  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.ops.losses`, `uvm.training.optimizers`
+  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.training.optimizers`
 
 ---
 
@@ -83,10 +85,10 @@ flowchart TD
 5. `uvm.evaluation` never imports from `uvm.training`.
 6. **Zero circular imports** exist across the codebase.
 
-### Observed Internal Coupling Notes (Tracked for Cleanup Approval)
-- `uvm.layers.conv` and `uvm.layers.pooling` currently import the private `uvm.ops._validation.parse_pair` helper across the `ops -> layers` package boundary.
-- `uvm.layers.conv` and `uvm.layers.linear` import the private `_calculate_fan_in_and_fan_out` helper from `uvm.layers.init`.
-- `uvm.training.trainer` and `uvm.evaluation.evaluator` import `assert_finite` from `uvm.ops.losses`, even though finite-value checking is a general numerical guard rather than loss-specific.
+### Resolved Internal Coupling Notes (`uvm/core` Cleanup)
+- `parse_pair` and `assert_finite` now live in `uvm.core.validation` (with thin backward-compatible re-exports in `uvm.ops`).
+- `calculate_fan_in_and_fan_out` is now a public function in `uvm.layers.init`.
+- `Flatten` (`uvm/layers/shape.py`) and `MaxPool2d` (`uvm/layers/pooling.py`) are cleanly separated, as are real MNIST IDX loading (`uvm/data/mnist.py`) and synthetic test data (`uvm/data/synthetic.py`).
 
 ---
 

@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- **Core v0.1 Release-Readiness Cleanups (`uvm/core1`):**
+  - Moved `parse_pair` and `assert_finite` into `uvm/core/validation.py` (preserving backward-compatible re-exports in `uvm.ops`) to eliminate cross-boundary private imports.
+  - Promoted `calculate_fan_in_and_fan_out` to a public function in `uvm/layers/init.py`.
+  - Separated `Flatten` (`uvm/layers/shape.py`) from `MaxPool2d` (`uvm/layers/pooling.py`), and real MNIST IDX parsing (`uvm/data/mnist.py`) from synthetic pattern generation (`uvm/data/synthetic.py`).
+  - Simplified `UVMModule.load_state_dict` buffer restoration to iterate `buffer_map` directly and updated `set_seed(..., deterministic=None)` so global deterministic algorithm state is preserved unless explicitly specified.
+  - Enriched module-level docstrings across `uvm/` and added regression tests in `tests/unit/test_core_v0_1_cleanups.py`.
+- **Documentation & Validation (`uvm/core1`):**
+  - Added `AGENTS.md`, `CLAUDE.md`, `docs/ARCHITECTURE_MAP.md`, `docs/MODULE_REFERENCE.md`, `docs/DATA_FLOW.md`, `docs/DEPENDENCY_GRAPH.md`, `docs/DEVELOPMENT_GUIDE.md`, `docs/DECISION_LOG.md`, `docs/ENGINE_EVOLUTION_ROADMAP.md`, and `docs/CORE_V0_1_VALIDATION_PLAN.md`.
+  - Validated `UVMMnistCNN` on the real MNIST IDX dataset (`54,000` train / `6,000` val / `10,000` held-out test) on CPU, achieving `98.73%` held-out test accuracy (`0.0418` loss) in `141.71s`.
+
 ---
 
 ## [0.1.0] - 2026-12-03 — Milestone: UVM Core v0.1

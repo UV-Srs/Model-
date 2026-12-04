@@ -1,4 +1,24 @@
-"""Stateless numerically stabilized loss operations."""
+"""Stateless numerically stabilized loss operations.
+
+Purpose & Math:
+    Compute log-sum-exp stabilized ``log_softmax`` and multi-class ``cross_entropy_loss``
+    with upfront finite-value checks (``assert_finite``).
+
+Tensor Shapes:
+    - ``logits``: ``(N, C)`` (``cross_entropy_loss``) or ``(*)`` (``log_softmax``)
+    - ``targets``: ``(N,)`` integer class indices in ``[0, C)``
+    - Output: scalar (``"mean"``/``"sum"``) or ``(N,)`` (``"none"``)
+
+Public Interfaces:
+    ``log_softmax``, ``cross_entropy_loss``, and re-exported ``assert_finite``.
+
+Dependencies:
+    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``, ``uvm.core.validation``.
+
+Error Conditions:
+    Raises ``UVMConfigError``, ``UVMShapeError``, ``UVMDataValidationError``,
+    ``UVMDeviceError``, or ``UVMNumericalError``.
+"""
 
 from __future__ import annotations
 
@@ -8,20 +28,9 @@ from uvm.core.device import ensure_same_device
 from uvm.core.exceptions import (
     UVMConfigError,
     UVMDataValidationError,
-    UVMNumericalError,
     UVMShapeError,
 )
-
-
-def assert_finite(tensor: torch.Tensor, name: str = "tensor") -> torch.Tensor:
-    """Validate that every element of ``tensor`` is finite (not NaN or Inf).
-
-    Raises:
-        UVMNumericalError: If any NaN or Inf value is detected.
-    """
-    if not torch.all(torch.isfinite(tensor)):
-        raise UVMNumericalError(f"Non-finite values (NaN or Inf) detected in {name}.")
-    return tensor
+from uvm.core.validation import assert_finite
 
 
 def log_softmax(logits: torch.Tensor, dim: int = -1) -> torch.Tensor:
@@ -129,3 +138,6 @@ def cross_entropy_loss(
     if reduction == "sum":
         return assert_finite(nll.sum(), name="cross_entropy_loss")
     return assert_finite(nll.mean(), name="cross_entropy_loss")
+
+
+__all__ = ["assert_finite", "cross_entropy_loss", "log_softmax"]

@@ -1,4 +1,19 @@
-"""Classification evaluation runner for UVM models."""
+"""Classification evaluation runner for UVM models.
+
+Purpose:
+    Evaluate held-out classification datasets in ``eval()`` mode under ``torch.no_grad()``
+    while preserving the model's prior ``training`` state and reporting per-class metrics.
+
+Public Interfaces:
+    ``EvaluationResult``, ``evaluate_classifier``.
+
+Dependencies:
+    ``dataclasses``, ``torch``, ``uvm.core.*``, ``uvm.layers.losses``.
+
+Error Conditions:
+    Raises ``UVMDataValidationError`` if the dataloader yields zero samples, and
+    ``UVMNumericalError`` on non-finite evaluation logits or losses.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +25,8 @@ import torch
 from uvm.core.device import resolve_device
 from uvm.core.exceptions import UVMDataValidationError
 from uvm.core.module import UVMModule
+from uvm.core.validation import assert_finite
 from uvm.layers.losses import CrossEntropyLoss
-from uvm.ops.losses import assert_finite
 
 
 @dataclass(frozen=True)

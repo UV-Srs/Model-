@@ -1,4 +1,27 @@
-"""UVMModule base abstraction for neural network layers and models."""
+"""UVMModule base abstraction for neural network layers and models.
+
+Purpose:
+    Manage submodules, ``UVMParameter`` weights, non-trainable buffers, ``train()``/``eval()``
+    modes, device transfers, and strict ``state_dict`` serialization independently of
+    ``torch.nn.Module``.
+
+Public Interfaces:
+    ``UVMModule`` with ``register_parameter``, ``register_buffer``, ``add_module``,
+    ``parameters``, ``named_parameters``, ``buffers``, ``named_buffers``, ``modules``,
+    ``named_modules``, ``train``, ``eval``, ``zero_grad``, ``to``, ``state_dict``,
+    ``load_state_dict``, ``count_parameters``, ``forward``.
+
+Dependencies:
+    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``, ``uvm.core.parameter``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` if PyTorch ``torch.nn.Module``/``Parameter`` objects are
+    assigned or attribute names are invalid; raises ``UVMCheckpointError`` on strict
+    state-dict key or shape mismatches.
+
+Known Limitations:
+    ``named_buffers()`` deduplicates aliased buffer references by first pre-order name.
+"""
 
 from __future__ import annotations
 
@@ -299,29 +322,21 @@ class UVMModule:
                     )
                 param.data.copy_(incoming.to(device=param.device, dtype=param.dtype))
 
-            for _, module in self.named_modules():
-                for _buf_name, buf in list(module._buffers.items()):
-                    if buf is None:
-                        continue
-                    # Resolve dotted key matching named_buffers
-                    full_key = next(
-                        (k for k, v in buffer_map.items() if v is buf),
-                        None,
+            for key, buf in buffer_map.items():
+                if key not in state_dict:
+                    continue
+                incoming = state_dict[key]
+                if not isinstance(incoming, torch.Tensor):
+                    raise UVMCheckpointError(
+                        f"Checkpoint entry {key!r} must be a torch.Tensor, "
+                        f"got {type(incoming).__name__}."
                     )
-                    if full_key is None or full_key not in state_dict:
-                        continue
-                    incoming = state_dict[full_key]
-                    if not isinstance(incoming, torch.Tensor):
-                        raise UVMCheckpointError(
-                            f"Checkpoint entry {full_key!r} must be a torch.Tensor, "
-                            f"got {type(incoming).__name__}."
-                        )
-                    if incoming.shape != buf.shape:
-                        raise UVMCheckpointError(
-                            f"Shape mismatch for buffer {full_key!r}: "
-                            f"expected {tuple(buf.shape)}, got {tuple(incoming.shape)}."
-                        )
-                    buf.copy_(incoming.to(device=buf.device, dtype=buf.dtype))
+                if incoming.shape != buf.shape:
+                    raise UVMCheckpointError(
+                        f"Shape mismatch for buffer {key!r}: "
+                        f"expected {tuple(buf.shape)}, got {tuple(incoming.shape)}."
+                    )
+                buf.copy_(incoming.to(device=buf.device, dtype=buf.dtype))
 
         return missing, unexpected
 

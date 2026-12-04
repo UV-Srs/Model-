@@ -1,4 +1,18 @@
-"""Loss layer modules implemented on UVMModule."""
+"""Loss layer modules implemented on UVMModule.
+
+Purpose & Shapes:
+    Wrap stateless loss operations as ``UVMModule`` callables; maps logits ``(N, C)``
+    and integer targets ``(N,)`` to scalar or per-sample losses.
+
+Public Interfaces:
+    ``CrossEntropyLoss(reduction="mean")``
+
+Dependencies:
+    ``torch``, ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.ops.losses``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on unsupported reduction modes.
+"""
 
 from __future__ import annotations
 

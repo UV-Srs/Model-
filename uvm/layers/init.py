@@ -1,4 +1,20 @@
-"""Random parameter initialization algorithms implemented by UVM."""
+"""Random parameter initialization algorithms implemented by UVM.
+
+Purpose:
+    Provide deterministic, in-place weight and bias initializers under ``torch.no_grad()``
+    so all UVM models start from random initialization without pretrained weights.
+
+Public Interfaces:
+    ``calculate_fan_in_and_fan_out``, ``zeros_``, ``ones_``, ``uniform_``, ``normal_``,
+    ``xavier_uniform_``, ``xavier_normal_``, ``kaiming_uniform_``, ``kaiming_normal_``.
+
+Dependencies:
+    ``math``, ``torch``, ``uvm.core.exceptions``, ``uvm.core.parameter``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on invalid bounds/gains/modes and ``UVMShapeError`` if
+    fan computation receives a tensor with fewer than 2 dimensions.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +36,7 @@ def _unwrap_tensor(target: UVMParameter | torch.Tensor) -> torch.Tensor:
     )
 
 
-def _calculate_fan_in_and_fan_out(tensor: torch.Tensor) -> tuple[int, int]:
+def calculate_fan_in_and_fan_out(tensor: torch.Tensor) -> tuple[int, int]:
     """Compute fan_in and fan_out for 2D linear or >=3D convolutional weight tensors."""
     if tensor.ndim < 2:
         raise UVMShapeError(
@@ -35,6 +51,9 @@ def _calculate_fan_in_and_fan_out(tensor: torch.Tensor) -> tuple[int, int]:
     fan_in = num_input_fmaps * receptive_field
     fan_out = num_output_fmaps * receptive_field
     return fan_in, fan_out
+
+
+_calculate_fan_in_and_fan_out = calculate_fan_in_and_fan_out
 
 
 def _resolve_gain(nonlinearity: str, a: float = 0.0) -> float:

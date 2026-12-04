@@ -1,4 +1,26 @@
-"""Custom optimization algorithms implemented from first principles for UVM."""
+"""Custom optimization algorithms implemented from first principles for UVM.
+
+Purpose & Math:
+    Manage ``UVMParameter`` updates without ``torch.optim``. Implements ``SGD`` (with
+    momentum, dampening, Nesterov, L2 weight decay) and ``Adam`` (bias-corrected first
+    and second moment estimates).
+
+Public Interfaces:
+    ``Optimizer``, ``SGD``, ``Adam`` with ``zero_grad``, ``step``, ``state_dict``,
+    and ``load_state_dict``.
+
+Dependencies:
+    ``math``, ``torch``, ``uvm.core.exceptions``, ``uvm.core.parameter``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on invalid hyperparameters or empty parameter iterables;
+    raises ``UVMNumericalError`` on NaN/Inf gradients; raises ``UVMCheckpointError`` on
+    incompatible optimizer state dicts.
+
+Known Limitations:
+    Uses single parameter-group defaults in ``v0.1.0`` (per-layer param groups planned
+    for ``UVM Core v0.2``).
+"""
 
 from __future__ import annotations
 

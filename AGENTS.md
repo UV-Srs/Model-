@@ -38,11 +38,11 @@ Always use the official named milestones (never generic numbered phase labels):
 Only describe code as existing when it is actually present in `uvm/`:
 
 - **Implemented (`UVM Core v0.1` — `v0.1.0`):**
-  - `uvm/core/`: `UVMParameter`, `UVMModule`, `resolve_device`, `is_cuda_available`, `get_device_info`, `ensure_same_device`, `set_seed`, `generate_model_id`, `UVMError` hierarchy.
-  - `uvm/ops/`: `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `log_softmax`, `cross_entropy_loss`, `assert_finite`, internal `_validation.parse_pair`.
-  - `uvm/layers/`: `init` (`zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_*`, `kaiming_*`), `Linear`, `Conv2d`, `ReLU`, `MaxPool2d`, `Flatten`, `Sequential`, `CrossEntropyLoss`.
+  - `uvm/core/`: `UVMParameter`, `UVMModule`, `resolve_device`, `is_cuda_available`, `get_device_info`, `ensure_same_device`, `set_seed`, `generate_model_id`, `parse_pair`, `assert_finite`, `UVMError` hierarchy.
+  - `uvm/ops/`: `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `log_softmax`, `cross_entropy_loss` (plus re-exported `assert_finite`).
+  - `uvm/layers/`: `init` (`calculate_fan_in_and_fan_out`, `zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_*`, `kaiming_*`), `Linear`, `Conv2d`, `ReLU`, `MaxPool2d`, `shape.Flatten`, `Sequential`, `CrossEntropyLoss`.
   - `uvm/architectures/`: `UVMMnistCNN`.
-  - `uvm/data/`: `load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset`, `make_synthetic_digit_batches`.
+  - `uvm/data/`: `mnist` (`load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset`), `synthetic` (`make_synthetic_digit_batches`).
   - `uvm/training/`: `Optimizer`, `SGD`, `Adam`, `EpochMetrics`, `train_one_epoch`, `Trainer`, `save_checkpoint`, `load_checkpoint`, `save_independent_model`.
   - `uvm/evaluation/`: `EvaluationResult`, `evaluate_classifier`.
   - `examples/train_mnist_cnn.py`, `tests/`.

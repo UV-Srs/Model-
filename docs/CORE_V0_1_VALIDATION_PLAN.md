@@ -1,26 +1,23 @@
 # UVM Core v0.1 — Outstanding Validation Plan
 
-**Document Status:** Required Before Closing `UVM Core v0.1` (`v0.1.0`) on Hardware/Real Data  
-**Current Host Limitation:** Inspected host runs `torch==2.15.0+cpu` with `cuda_avail: False` and no `nvidia-smi` on PATH, and `datasets/mnist/` contains no raw IDX files. Therefore, **real MNIST convergence** and **physical CUDA execution** remain unverified on this host and must **not** be substituted by synthetic tests.
+**Document Status:** Real MNIST CPU Validation Completed (`2026-12-04`); CUDA Hardware Validation Remaining  
+**Current Host Limitation:** Inspected host runs `torch==2.15.0+cpu` with `cuda_avail: False` and no `nvidia-smi` installed. Therefore, **physical CUDA execution**, **CPU-vs-CUDA numerical parity**, and **cross-device checkpoint reproducibility** remain unverified on GPU hardware and must not be claimed as verified.
 
 ---
 
-## 1. Real MNIST Training from Random Initialization
+## 1. Real MNIST Training from Random Initialization (`Completed on CPU`)
 
-- **Objective:** Verify `UVMMnistCNN` learns real handwritten digit classification end-to-end from random initialization using UVM's `Conv2d`, `MaxPool2d`, `Linear`, `ReLU`, `CrossEntropyLoss`, and custom `SGD`/`Adam` (zero pretrained weights).
-- **Dataset Acquisition & Integrity:**
-  - Place official MNIST IDX binary files under `datasets/mnist/`:
-    - `train-images-idx3-ubyte` (or `.gz`) — 60,000 samples, `(28, 28)` uint8
-    - `train-labels-idx1-ubyte` (or `.gz`) — 60,000 labels in `[0, 9]`
-    - `t10k-images-idx3-ubyte` (or `.gz`) — 10,000 samples, `(28, 28)` uint8
-    - `t10k-labels-idx1-ubyte` (or `.gz`) — 10,000 labels in `[0, 9]`
-  - Verify `load_mnist_idx_dataset(Path("datasets/mnist"))` loads exact counts `(60000, 1, 28, 28)` and `(10000, 1, 28, 28)` without `UVMDataValidationError`.
-- **Protocol:**
-  - Split `train` into 54,000 train + 6,000 validation; keep `t10k` (10,000 samples) strictly held-out for final test evaluation.
-  - Execute: `.\.venv\Scripts\python.exe examples/train_mnist_cnn.py --dataset-dir datasets/mnist --epochs 6 --batch-size 64 --lr 0.002 --seed 42 --device cpu`
-- **Acceptance Criteria (Real MNIST):**
-  - Training loss decreases monotonically/consistently across epochs with zero `UVMNumericalError`.
-  - Held-out `t10k` test accuracy and per-class accuracy (all 10 digits `0`–`9`) recorded directly from `evaluate_classifier`, demonstrating strong generalization (target: $\ge 97\%$ held-out test accuracy on real MNIST within 5–6 epochs) with small train-vs-test overfitting gap.
+- **Objective:** Verify `UVMMnistCNN` learns real handwritten digit classification end-to-end from random initialization using UVM's `Conv2d`, `MaxPool2d`, `Linear`, `ReLU`, `CrossEntropyLoss`, and custom `Adam` (zero pretrained weights).
+- **Dataset Acquisition & Integrity (`datasets/mnist/`):**
+  - Source: `https://storage.googleapis.com/cvdf-datasets/mnist/`
+  - Loaded via custom `uvm.data.mnist.load_mnist_idx_dataset`:
+    - `train-images-idx3-ubyte.gz` (`9,912,422` bytes) & `train-labels-idx1-ubyte.gz` (`28,881` bytes) — 60,000 samples split into `54,000` train + `6,000` validation.
+    - `t10k-images-idx3-ubyte.gz` (`1,648,877` bytes) & `t10k-labels-idx1-ubyte.gz` (`4,542` bytes) — `10,000` held-out test samples.
+- **Observed CPU Results (`UVMMnistCNN(1, 10, 16, 64)`, `105,866` params, `Adam(lr=0.002)`, `batch_size=64`, `epochs=5`, `seed=42`):**
+  - Epoch 1/5: `train_loss=0.2218`, `train_acc=0.9317` | `val_loss=0.0734`, `val_acc=0.9807`
+  - Epoch 5/5: `train_loss=0.0259`, `train_acc=0.9917` | `val_loss=0.0588`, `val_acc=0.9830`
+  - Held-out `t10k` test (`10,000` samples): `test_loss=0.0418`, **`test_accuracy=0.9873` (`98.73%`)**, total training time `141.71s`.
+  - Reloading `trained_models/uvm_cls_mnist_cnn_20261204_154805_e44f2532/checkpoints/model.pt` into a fresh `UVMMnistCNN` reproduced exact `test_loss=0.0418` and `test_accuracy=0.9873`.
 
 ---
 

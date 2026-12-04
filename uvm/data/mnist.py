@@ -1,4 +1,25 @@
-"""MNIST IDX binary dataset loader and deterministic synthetic digit benchmark."""
+"""MNIST IDX3/IDX1 binary dataset loader.
+
+Purpose:
+    Parse official uncompressed or gzipped MNIST IDX binary files into normalized
+    PyTorch tensors without external dataset or pretrained model frameworks.
+
+Public Interfaces:
+    - ``load_idx_images(path_or_dir, filename=None) -> torch.Tensor``
+    - ``load_idx_labels(path_or_dir, filename=None) -> torch.Tensor``
+    - ``load_mnist_idx_dataset(dataset_dir)``
+
+Tensor Shapes & Dtypes:
+    - Images: ``(N, 1, H, W)`` ``float32`` scaled to ``[0.0, 1.0]``.
+    - Labels: ``(N,)`` ``int64`` class indices.
+
+Dependencies:
+    ``gzip``, ``struct``, ``pathlib.Path``, ``numpy``, ``torch``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMDataValidationError`` on missing files, bad magic numbers (``2051`` / ``2049``),
+    truncated headers, byte-length mismatches, or image/label count mismatches.
+"""
 
 from __future__ import annotations
 
@@ -9,8 +30,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from uvm.core.exceptions import UVMConfigError, UVMDataValidationError
-from uvm.core.reproducibility import set_seed
+from uvm.core.exceptions import UVMDataValidationError
 
 _IDX_IMAGE_MAGIC = 2051
 _IDX_LABEL_MAGIC = 2049
@@ -92,40 +112,3 @@ def load_mnist_idx_dataset(
             f"MNIST test count mismatch: {x_test.shape[0]} images vs {y_test.shape[0]} labels."
         )
     return (x_train, y_train), (x_test, y_test)
-
-
-def make_synthetic_digit_batches(
-    *,
-    samples_per_class: int = 20,
-    batch_size: int = 25,
-    num_classes: int = 10,
-    noise_std: float = 0.15,
-    seed: int = 42,
-) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """Create deterministic 28x28 10-class synthetic visual pattern batches for testing."""
-    if samples_per_class <= 0 or batch_size <= 0 or num_classes <= 1:
-        raise UVMConfigError("samples_per_class, batch_size, and num_classes must be valid.")
-
-    set_seed(seed)
-    templates = torch.zeros((num_classes, 1, 28, 28), dtype=torch.float32)
-    for cls_idx in range(num_classes):
-        row = 4 + (cls_idx // 3) * 6
-        col = 4 + (cls_idx % 3) * 7
-        templates[cls_idx, 0, row : row + 5, col : col + 5] = 1.0
-        if cls_idx % 2 == 0:
-            templates[cls_idx, 0, row + 1 : row + 4, col + 1 : col + 4] = 0.25
-
-    labels = torch.arange(num_classes, dtype=torch.int64).repeat_interleave(samples_per_class)
-    images = templates[labels] + noise_std * torch.randn(
-        (labels.shape[0], 1, 28, 28), dtype=torch.float32
-    )
-    images = torch.clamp(images, 0.0, 1.0)
-
-    perm = torch.randperm(labels.shape[0])
-    images = images[perm]
-    labels = labels[perm]
-
-    return [
-        (images[i : i + batch_size], labels[i : i + batch_size])
-        for i in range(0, labels.shape[0], batch_size)
-    ]

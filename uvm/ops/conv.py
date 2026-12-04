@@ -1,4 +1,29 @@
-"""Stateless 2D convolution operation implemented via UVM im2col + matmul."""
+"""Stateless 2D convolution operation implemented via UVM im2col + matmul.
+
+Purpose & Math:
+    Compute 2D spatial cross-correlation over NCHW tensors using explicit zero-padding,
+    ``Tensor.unfold`` patch extraction with dilation striding, and grouped ``torch.matmul``
+    (never calling ``torch.nn.Conv2d`` or ``torch.nn.functional.conv2d``).
+
+Tensor Shapes:
+    - ``x``: ``(N, C_in, H, W)``
+    - ``weight``: ``(C_out, C_in // groups, kH, kW)``
+    - ``bias``: ``(C_out,)`` or ``None``
+    - Output: ``(N, C_out, H_out, W_out)``
+
+Public Interfaces:
+    ``conv2d(x, weight, bias=None, stride=1, padding=0, dilation=1, groups=1)``
+
+Dependencies:
+    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``, ``uvm.core.validation``.
+
+Error Conditions:
+    Raises ``UVMConfigError``, ``UVMShapeError``, or ``UVMDeviceError``.
+
+Known Limitations:
+    Materializes unfolded ``im2col`` patches in memory, prioritizing transparency over
+    fused C++/cuDNN memory footprint in ``v0.1.0``.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +31,7 @@ import torch
 
 from uvm.core.device import ensure_same_device
 from uvm.core.exceptions import UVMConfigError, UVMShapeError
-from uvm.ops._validation import parse_pair
+from uvm.core.validation import parse_pair
 
 
 def conv2d(

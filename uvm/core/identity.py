@@ -1,4 +1,18 @@
-"""Unique model and experiment identifier generation."""
+"""Unique model and experiment identifier generation.
+
+Purpose:
+    Generate collision-free, filesystem-safe ``model_id`` strings so independent
+    trained model bundles never overwrite each other.
+
+Public Interfaces:
+    ``generate_model_id(task, architecture) -> str``
+
+Dependencies:
+    ``re``, ``uuid``, ``datetime``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` if ``task`` or ``architecture`` is empty or invalid.
+"""
 
 from __future__ import annotations
 

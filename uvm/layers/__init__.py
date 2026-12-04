@@ -8,7 +8,8 @@ from uvm.layers.containers import Sequential
 from uvm.layers.conv import Conv2d
 from uvm.layers.linear import Linear
 from uvm.layers.losses import CrossEntropyLoss
-from uvm.layers.pooling import Flatten, MaxPool2d
+from uvm.layers.pooling import MaxPool2d
+from uvm.layers.shape import Flatten
 
 __all__ = [
     "Conv2d",
