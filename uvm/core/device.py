@@ -1,4 +1,25 @@
-"""Device resolution and accelerator validation utilities."""
+"""Device resolution and accelerator validation utilities.
+
+Purpose:
+    Centralize CPU and CUDA device selection and verify cross-tensor device parity.
+
+Public Interfaces:
+    ``is_cuda_available``, ``resolve_device``, ``get_device_info``, ``ensure_same_device``.
+
+Inputs & Outputs:
+    Accepts ``str | torch.device | None`` specs (``"auto"``, ``"cpu"``, ``"cuda[:idx]"``)
+    and returns validated ``torch.device`` instances or metadata dictionaries.
+
+Dependencies:
+    ``platform``, ``torch``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMDeviceError`` on invalid specs, unavailable CUDA hardware, out-of-range
+    CUDA indices, unsupported device types, or mismatched tensor devices.
+
+Known Limitations:
+    Only ``cpu`` and ``cuda`` backends are supported in ``v0.1.0``.
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,24 @@
-"""UVMParameter abstraction decoupling model weights from torch.nn.Parameter."""
+"""UVMParameter abstraction decoupling model weights from torch.nn.Parameter.
+
+Purpose:
+    Own trainable tensor metadata, leaf lifecycle, gradient clearing, and device/dtype
+    migration independently of ``torch.nn.Parameter``.
+
+Public Interfaces:
+    ``UVMParameter(data, requires_grad=True)`` exposing ``.data``, ``.grad``,
+    ``.requires_grad``, ``.shape``, ``.dtype``, ``.device``, ``numel()``,
+    ``zero_grad()``, and ``to()``.
+
+Dependencies:
+    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on non-tensor values or non-floating dtypes when
+    ``requires_grad=True``.
+
+Known Limitations:
+    Backward gradient storage relies on ``torch.Tensor.grad`` / PyTorch autograd in ``v0.1.0``.
+"""
 
 from __future__ import annotations
 

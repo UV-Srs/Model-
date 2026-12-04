@@ -1,4 +1,17 @@
-"""Module container layers for composing UVM neural networks."""
+"""Module container layers for composing UVM neural networks.
+
+Purpose:
+    Compose ordered child ``UVMModule`` instances sequentially.
+
+Public Interfaces:
+    ``Sequential(*modules)`` supporting ``len()``, iteration, indexing, and ``forward(x)``.
+
+Dependencies:
+    ``collections.abc.Iterator``, ``uvm.core.exceptions``, ``uvm.core.module``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` if any argument is not a ``UVMModule``.
+"""
 
 from __future__ import annotations
 

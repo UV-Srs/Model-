@@ -1,6 +1,6 @@
 # UVM — Engineering Standards
 
-**Document Status:** UVM Foundation (Proposed for Review)
+**Document Status:** Permanent Engineering Excellence Standard (`Active`)
 
 ---
 
@@ -16,9 +16,11 @@
 - **Type Annotations:**
   - Every public function, method, class attribute, and return type must have explicit type annotations.
   - Prefer `collections.abc` (`Iterator`, `Mapping`, `Sequence`, `Callable`) and `pathlib.Path` over legacy `typing` aliases where appropriate in Python 3.11+.
-- **Docstrings:**
+- **Docstrings & Module Contracts:**
   - Write concise, informative Google-style docstrings for every public module, class, and function.
+  - Every important module (either in its module docstring or its synchronized entry in [MODULE_REFERENCE.md](MODULE_REFERENCE.md)) must document: (1) Purpose, (2) Responsibilities, (3) Inputs and outputs, (4) Tensor shapes where applicable, (5) Public interfaces, (6) Dependencies, (7) Mathematical behavior where applicable, (8) Error conditions, (9) Supported configurations, and (10) Known limitations.
   - Tensor-processing functions and layers must document expected input/output shapes (e.g., `(N, C_in, H, W) -> (N, C_out, H_out, W_out)`), `Args`, `Returns`, and `Raises`.
+  - Comments should explain *why* a non-obvious decision exists, not repeat what the code does.
   - Preserve existing comments and docstrings unrelated to a scoped change.
 
 ---
@@ -27,7 +29,9 @@
 
 - **No Pretrained Components:** Never import or instantiate `torch.nn.Module` subclasses (`torch.nn.Linear`, `torch.nn.Conv2d`, etc.), `torch.optim.*`, `torchvision.models`, `timm`, `ultralytics`, or downloaded weights inside UVM's engine, layers, architectures, losses, or optimizers.
 - **No Duplication:** Extract shared mathematical helpers, parameter validation, or tensor-shape assertions rather than copy-pasting logic across modules.
-- **Single Responsibility:** Keep functions and classes cohesive with shallow nesting and early-return validation guards.
+- **Single Responsibility & Subsystem Separation:** Keep functions and classes cohesive with shallow nesting and early-return validation guards. Never mix architecture definitions with training logic, mathematical operations with model management, data processing with model inference, configuration with implementation details, or UI concerns with neural engine internals.
+- **Clarity Over Cleverness:** Avoid unnecessarily clever tricks, meaningless abstractions, excessive indirection, or deliberately unreadable code. Every abstraction must deliver a real technical capability.
+- **Architectural Decision Records:** Record significant design choices in [DECISION_LOG.md](DECISION_LOG.md) with Context, Problem, Considered Alternatives, Selected Approach, Reason, Consequences, and Known Trade-offs.
 - **No Placeholders or Fake Features:** Never ship stubbed functions, hardcoded fake metrics, or silent no-ops while marking a feature complete.
 - **No Hardcoded Paths:** Never hardcode machine-specific paths (e.g., `C:\Users\...` or `/home/...`). Use `pathlib.Path` relative to configurable workspace/project roots or explicit arguments.
 

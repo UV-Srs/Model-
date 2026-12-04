@@ -1,4 +1,27 @@
-"""Stateless linear transformation operations."""
+"""Stateless affine linear transformation operations.
+
+Purpose & Math:
+    Compute ``y = x @ weight.T + bias`` with explicit rank, feature-dimension,
+    and cross-tensor device validation.
+
+Tensor Shapes:
+    - ``x``: ``(..., in_features)`` with ``ndim >= 2``
+    - ``weight``: ``(out_features, in_features)``
+    - ``bias``: ``(out_features,)`` or ``None``
+    - Output: ``(..., out_features)``
+
+Public Interfaces:
+    ``linear(x, weight, bias=None) -> torch.Tensor``
+
+Dependencies:
+    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMConfigError``, ``UVMShapeError``, or ``UVMDeviceError``.
+
+Known Limitations:
+    Uses ``torch.matmul`` and ``torch.autograd`` for backward computation in ``v0.1.0``.
+"""
 
 from __future__ import annotations
 

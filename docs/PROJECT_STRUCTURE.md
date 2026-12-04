@@ -1,6 +1,6 @@
 # UVM — Project Structure Specification
 
-**Document Status:** UVM Foundation (Proposed for Review)
+**Document Status:** Synchronized (`UVM Core v0.1` — `v0.1.0`)
 
 ---
 
@@ -8,7 +8,9 @@
 
 ```text
 UVM/
-├── pyproject.toml                  # Package metadata, pinned deps, pytest/ruff/mypy config (UVM Core v0.1)
+├── AGENTS.md                       # Canonical entry point & rules for AI coding agents
+├── CLAUDE.md                       # Claude agent entrypoint pointing to AGENTS.md
+├── pyproject.toml                  # Package metadata, pinned deps, pytest/ruff/mypy config
 ├── README.md                       # Project overview, milestone roadmap & quickstart
 ├── CHANGELOG.md                    # Semantic-versioned release history
 ├── CONTRIBUTING.md                 # GitHub milestone, branching, PR & release conventions
@@ -41,13 +43,21 @@ UVM/
 │   ├── convergence/
 │   └── device/
 ├── examples/                       # End-to-end runnable milestone scripts (e.g., UVM Core v0.1 MNIST CNN)
-└── docs/                           # Architecture, roadmap, standards, testing, dependency, API docs
-    ├── UVM_ARCHITECTURE.md
-    ├── DEVELOPMENT_ROADMAP.md
-    ├── ENGINEERING_STANDARDS.md
-    ├── TESTING_STRATEGY.md
+└── docs/                           # Architecture, roadmap, standards, testing, agent maps, ADRs
+    ├── ARCHITECTURE_MAP.md
+    ├── CORE_V0_1_VALIDATION_PLAN.md
+    ├── DATA_FLOW.md
+    ├── DECISION_LOG.md
+    ├── DEPENDENCY_GRAPH.md
     ├── DEPENDENCY_PLAN.md
-    └── PROJECT_STRUCTURE.md
+    ├── DEVELOPMENT_GUIDE.md
+    ├── DEVELOPMENT_ROADMAP.md
+    ├── ENGINE_EVOLUTION_ROADMAP.md
+    ├── ENGINEERING_STANDARDS.md
+    ├── MODULE_REFERENCE.md
+    ├── PROJECT_STRUCTURE.md
+    ├── TESTING_STRATEGY.md
+    └── UVM_ARCHITECTURE.md
 ```
 
 ---

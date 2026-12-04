@@ -1,4 +1,20 @@
-"""Custom 2D convolutional layer implemented on UVMModule and UVMParameter."""
+"""Custom 2D convolutional layer implemented on UVMModule and UVMParameter.
+
+Purpose & Shapes:
+    Stateful ``UVMModule`` mapping ``(N, C_in, H, W)`` to ``(N, C_out, H_out, W_out)``
+    using UVM's ``conv2d`` op and Kaiming-uniform parameter initialization.
+
+Public Interfaces:
+    ``Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1,
+    groups=1, bias=True, device=None, dtype=None)``
+
+Dependencies:
+    ``math``, ``torch``, ``uvm.core.*``, ``uvm.layers.init``, ``uvm.ops.conv``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` or ``UVMShapeError`` on invalid channel counts, group
+    divisibility mismatches, or incompatible input dimensions.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +26,8 @@ from uvm.core.device import resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMShapeError
 from uvm.core.module import UVMModule
 from uvm.core.parameter import UVMParameter
-from uvm.layers.init import _calculate_fan_in_and_fan_out, kaiming_uniform_, uniform_
-from uvm.ops._validation import parse_pair
+from uvm.core.validation import parse_pair
+from uvm.layers.init import calculate_fan_in_and_fan_out, kaiming_uniform_, uniform_
 from uvm.ops.conv import conv2d
 
 
@@ -83,7 +99,7 @@ class Conv2d(UVMModule):
         """Initialize weights with Kaiming uniform and bias uniformly by fan-in."""
         kaiming_uniform_(self.weight, a=math.sqrt(5.0))
         if self.bias is not None:
-            fan_in, _ = _calculate_fan_in_and_fan_out(self.weight.data)
+            fan_in, _ = calculate_fan_in_and_fan_out(self.weight.data)
             bound = 1.0 / math.sqrt(float(fan_in))
             uniform_(self.bias, -bound, bound)
 

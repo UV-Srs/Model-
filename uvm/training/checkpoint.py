@@ -1,4 +1,25 @@
-"""Atomic checkpointing and independent model bundle persistence."""
+"""Atomic checkpointing and independent model bundle persistence.
+
+Purpose:
+    Save and restore model/optimizer state atomically using ``mkstemp`` + ``os.replace``,
+    and guarantee model independence by writing isolated ``<model_id>`` bundles.
+
+Public Interfaces:
+    ``CHECKPOINT_FORMAT_VERSION``, ``compute_config_hash``, ``save_checkpoint``,
+    ``load_checkpoint``, ``save_independent_model``.
+
+Dependencies:
+    ``hashlib``, ``json``, ``os``, ``tempfile``, ``pathlib.Path``, ``torch``,
+    ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.training.optimizers``.
+
+Error Conditions:
+    Raises ``UVMCheckpointError`` on missing/corrupt files, unsupported format versions,
+    ``architecture_hash`` mismatches, or collisions with existing ``model_id`` bundles.
+
+Known Limitations:
+    Persists checkpoints via ``torch.save`` / ``torch.load(..., weights_only=True)``;
+    ``safetensors`` and ONNX export are deferred to ``UVM Deploy v0.1``.
+"""
 
 from __future__ import annotations
 

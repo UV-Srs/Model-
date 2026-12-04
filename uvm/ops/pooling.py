@@ -1,11 +1,30 @@
-"""Stateless 2D spatial pooling operations."""
+"""Stateless 2D spatial pooling operations.
+
+Purpose & Math:
+    Compute 2D sliding-window maximum pooling over NCHW tensors using explicit ``-inf``
+    padding, ``Tensor.unfold``, and ``.max(dim=-1)``.
+
+Tensor Shapes:
+    - ``x``: ``(N, C, H, W)``
+    - Output: ``(N, C, H_out, W_out)``
+
+Public Interfaces:
+    ``max_pool2d(x, kernel_size, stride=None, padding=0) -> torch.Tensor``
+
+Dependencies:
+    ``torch``, ``uvm.core.exceptions``, ``uvm.core.validation``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` or ``UVMShapeError`` on invalid ranks, padding > k // 2,
+    or undersized spatial inputs.
+"""
 
 from __future__ import annotations
 
 import torch
 
 from uvm.core.exceptions import UVMConfigError, UVMShapeError
-from uvm.ops._validation import parse_pair
+from uvm.core.validation import parse_pair
 
 
 def max_pool2d(

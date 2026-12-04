@@ -1,4 +1,19 @@
-"""Custom affine Linear layer implemented on UVMModule and UVMParameter."""
+"""Custom affine Linear layer implemented on UVMModule and UVMParameter.
+
+Purpose & Shapes:
+    Stateful ``UVMModule`` computing ``y = x @ W^T + b`` from ``(..., in_features)``
+    to ``(..., out_features)`` with Kaiming-uniform weight initialization.
+
+Public Interfaces:
+    ``Linear(in_features, out_features, bias=True, device=None, dtype=None)``
+
+Dependencies:
+    ``math``, ``torch``, ``uvm.core.*``, ``uvm.layers.init``, ``uvm.ops.linear``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on non-positive feature counts and ``UVMShapeError`` on
+    mismatched input dimensions.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +25,7 @@ from uvm.core.device import resolve_device
 from uvm.core.exceptions import UVMConfigError
 from uvm.core.module import UVMModule
 from uvm.core.parameter import UVMParameter
-from uvm.layers.init import _calculate_fan_in_and_fan_out, kaiming_uniform_, uniform_
+from uvm.layers.init import calculate_fan_in_and_fan_out, kaiming_uniform_, uniform_
 from uvm.ops.linear import linear
 
 
@@ -56,7 +71,7 @@ class Linear(UVMModule):
         """Initialize weights with Kaiming uniform and bias uniformly by fan-in."""
         kaiming_uniform_(self.weight, a=math.sqrt(5.0))
         if self.bias is not None:
-            fan_in, _ = _calculate_fan_in_and_fan_out(self.weight.data)
+            fan_in, _ = calculate_fan_in_and_fan_out(self.weight.data)
             bound = 1.0 / math.sqrt(float(fan_in))
             uniform_(self.bias, -bound, bound)
 

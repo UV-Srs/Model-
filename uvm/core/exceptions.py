@@ -1,4 +1,16 @@
-"""Custom exception hierarchy for the UVM ecosystem."""
+"""Custom exception hierarchy for the UVM ecosystem.
+
+Purpose:
+    Provide explicit, domain-typed exceptions so validation, shape, device,
+    data, checkpoint, export, and numerical failures always fail loudly.
+
+Public Interfaces:
+    ``UVMError``, ``UVMConfigError``, ``UVMShapeError``, ``UVMDataValidationError``,
+    ``UVMDeviceError``, ``UVMCheckpointError``, ``UVMExportError``, ``UVMNumericalError``.
+
+Dependencies:
+    Standard library only.
+"""
 
 from __future__ import annotations
 

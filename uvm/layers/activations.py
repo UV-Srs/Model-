@@ -1,4 +1,14 @@
-"""Custom activation layer modules."""
+"""Custom activation layer modules.
+
+Purpose & Shapes:
+    Provide stateful/composable ``UVMModule`` activation wrappers (``(*) -> (*)``).
+
+Public Interfaces:
+    ``ReLU()``
+
+Dependencies:
+    ``torch``, ``uvm.core.module``, ``uvm.ops.activations``.
+"""
 
 from __future__ import annotations
 

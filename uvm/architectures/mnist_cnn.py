@@ -1,4 +1,27 @@
-"""Custom CNN architecture for 28x28 digit classification (UVM Core v0.1)."""
+"""Custom CNN architecture for 28x28 digit classification (UVM Core v0.1).
+
+Purpose:
+    Provide an original, randomly initialized 2D convolutional classifier composed
+    exclusively from UVM layers (no pretrained weights or ``torch.nn`` modules).
+
+Tensor Shapes:
+    - Input: ``(N, in_channels, 28, 28)``
+    - Output: ``(N, num_classes)`` raw unnormalized logits.
+
+Public Interfaces:
+    ``UVMMnistCNN(in_channels=1, num_classes=10, base_channels=16, hidden_dim=64)``
+    exposing ``forward(x)`` and ``architecture_config()``.
+
+Dependencies:
+    ``torch``, ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.layers``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` on invalid constructor hyperparameters or non-tensor
+    inputs; raises ``UVMShapeError`` if input shape is not ``(N, in_channels, 28, 28)``.
+
+Known Limitations:
+    Fixed to 28x28 spatial inputs due to the flattened linear projection dimension.
+"""
 
 from __future__ import annotations
 

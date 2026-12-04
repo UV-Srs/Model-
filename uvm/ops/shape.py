@@ -1,4 +1,21 @@
-"""Stateless tensor shape manipulation operations."""
+"""Stateless tensor shape manipulation operations.
+
+Purpose:
+    Flatten contiguous tensor dimensions with explicit rank and bound checks.
+
+Tensor Shapes:
+    ``(*) -> (*flattened)`` for ``x.ndim >= 1``.
+
+Public Interfaces:
+    ``flatten(x, start_dim=1, end_dim=-1) -> torch.Tensor``
+
+Dependencies:
+    ``torch``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` for non-tensors and ``UVMShapeError`` for 0-D tensors or
+    invalid dimension indices.
+"""
 
 from __future__ import annotations
 

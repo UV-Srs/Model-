@@ -1,4 +1,20 @@
-"""Stateless activation operations."""
+"""Stateless activation operations.
+
+Purpose & Math:
+    Compute elementwise ``ReLU(x) = max(0, x)`` via ``torch.clamp_min``.
+
+Tensor Shapes:
+    Arbitrary floating-point tensor shape ``(*) -> (*)``.
+
+Public Interfaces:
+    ``relu(x) -> torch.Tensor``
+
+Dependencies:
+    ``torch``, ``uvm.core.exceptions``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` if ``x`` is not a floating-point ``torch.Tensor``.
+"""
 
 from __future__ import annotations
 

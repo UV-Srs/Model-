@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from uvm.core.validation import assert_finite
 from uvm.ops.activations import relu
 from uvm.ops.conv import conv2d
 from uvm.ops.linear import linear
-from uvm.ops.losses import assert_finite, cross_entropy_loss, log_softmax
+from uvm.ops.losses import cross_entropy_loss, log_softmax
 from uvm.ops.pooling import max_pool2d
 from uvm.ops.shape import flatten
 

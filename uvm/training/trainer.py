@@ -1,4 +1,24 @@
-"""Training loop engine for UVM models."""
+"""Training loop engine for UVM models.
+
+Purpose:
+    Execute deterministic forward, loss, finite-check, backward, and optimizer steps
+    across epochs with optional held-out validation evaluation.
+
+Public Interfaces:
+    ``EpochMetrics``, ``train_one_epoch``, ``Trainer``.
+
+Dependencies:
+    ``torch``, ``uvm.core.*``, ``uvm.evaluation.evaluator``, ``uvm.layers.losses``,
+    ``uvm.training.optimizers``.
+
+Error Conditions:
+    Raises ``UVMConfigError`` for non-positive ``epochs``, ``UVMDataValidationError`` for
+    empty dataloaders, and ``UVMNumericalError`` on non-finite logits or losses.
+
+Known Limitations:
+    Uses ``loss.backward()`` via PyTorch autograd in ``v0.1.0``; callbacks, schedulers,
+    and gradient clipping are scheduled for ``UVM Core v0.2``.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +30,9 @@ import torch
 from uvm.core.device import resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMDataValidationError
 from uvm.core.module import UVMModule
+from uvm.core.validation import assert_finite
 from uvm.evaluation.evaluator import evaluate_classifier
 from uvm.layers.losses import CrossEntropyLoss
-from uvm.ops.losses import assert_finite
 from uvm.training.optimizers import Optimizer
 
 
