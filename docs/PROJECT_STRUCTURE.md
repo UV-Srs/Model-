@@ -57,7 +57,10 @@ UVM/
     ├── MODULE_REFERENCE.md
     ├── PROJECT_STRUCTURE.md
     ├── TESTING_STRATEGY.md
-    └── UVM_ARCHITECTURE.md
+    ├── UVM_ARCHITECTURE.md
+    ├── UVM_GPU_FOUNDATION.md
+    ├── UVM_GPU_TRAINING_GUIDE.md
+    └── UVM_GPU_VALIDATION.md
 ```
 
 ---

@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** Milestone 2 (**UVM Core v0.1** — `v0.1.0`) implemented and awaiting owner review. **UVM Foundation** is approved and closed.
+> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main` (release tagging and **UVM Core v0.2** await owner approval). **UVM Foundation** is approved and closed.
 
 ---
 
@@ -21,7 +21,7 @@ Milestone names describe development goals; released software uses semantic vers
 | # | Milestone | Target Release | Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `Implemented (Awaiting Review)` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
 | 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
@@ -44,7 +44,7 @@ python examples/train_mnist_cnn.py --synthetic --epochs 6
 
 # Run the automated test suite and static checks
 pytest -v
-ruff check uvm tests examples
+ruff check .
 mypy uvm
 ```
 
@@ -52,11 +52,13 @@ mypy uvm
 
 ## Project Documentation
 
+- [Agent Entry Point (AGENTS.md)](AGENTS.md)
 - [System Architecture](docs/UVM_ARCHITECTURE.md)
 - [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md)
 - [Engineering Standards](docs/ENGINEERING_STANDARDS.md)
 - [Testing & Scientific Validation Strategy](docs/TESTING_STRATEGY.md)
 - [Dependency & Environment Plan](docs/DEPENDENCY_PLAN.md)
 - [Repository & Project Structure](docs/PROJECT_STRUCTURE.md)
+- [GPU Foundation & Colab Guide](docs/UVM_GPU_TRAINING_GUIDE.md)
 - [Contributing & GitHub Conventions](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

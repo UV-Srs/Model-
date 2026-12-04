@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Added
-- **Milestone: UVM GPU Foundation (`uvm/gpu-foundation`):**
+- **Milestone: UVM GPU Foundation (merged into `main`):**
   - Extended `uvm.core.device` with `normalize_device`, `devices_match`, `allow_cpu_fallback`, CUDA memory telemetry (`get_cuda_memory_stats`, `reset_cuda_peak_memory_stats`, `empty_cuda_cache`), module/tensor device consistency validators (`get_module_device`, `ensure_module_device`, `ensure_model_and_tensors_on_same_device`), OOM-safe `move_to_device`, and expanded `get_device_info` hardware metadata.
   - Added `Optimizer.to(device)` and per-parameter gradient/state device validation in `SGD` and `Adam`; updated `Trainer`, `evaluate_classifier`, and `load_checkpoint(..., device=...)` for seamless cross-device execution and CPU/CUDA consistency.
   - Updated `UVMParameter.to` and `UVMModule.to` with `non_blocking` support, OOM error wrapping (`UVMDeviceError`), and no-op gradient preservation; updated `set_seed(..., deterministic=True)` to configure `torch.backends.cudnn` determinism when CUDA is available.
@@ -17,13 +17,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - Authored [docs/UVM_GPU_FOUNDATION.md](docs/UVM_GPU_FOUNDATION.md), [docs/UVM_GPU_VALIDATION.md](docs/UVM_GPU_VALIDATION.md), and [docs/UVM_GPU_TRAINING_GUIDE.md](docs/UVM_GPU_TRAINING_GUIDE.md).
 
 ### Changed
-- **Core v0.1 Release-Readiness Cleanups (`uvm/core1`):**
+- **Core v0.1 Release-Readiness Cleanups (merged into `main`):**
   - Moved `parse_pair` and `assert_finite` into `uvm/core/validation.py` (preserving backward-compatible re-exports in `uvm.ops`) to eliminate cross-boundary private imports.
   - Promoted `calculate_fan_in_and_fan_out` to a public function in `uvm/layers/init.py`.
   - Separated `Flatten` (`uvm/layers/shape.py`) from `MaxPool2d` (`uvm/layers/pooling.py`), and real MNIST IDX parsing (`uvm/data/mnist.py`) from synthetic pattern generation (`uvm/data/synthetic.py`).
   - Simplified `UVMModule.load_state_dict` buffer restoration to iterate `buffer_map` directly and updated `set_seed(..., deterministic=None)` so global deterministic algorithm state is preserved unless explicitly specified.
   - Enriched module-level docstrings across `uvm/` and added regression tests in `tests/unit/test_core_v0_1_cleanups.py`.
-- **Documentation & Validation (`uvm/core1`):**
+- **Documentation & Validation (merged into `main`):**
   - Added `AGENTS.md`, `CLAUDE.md`, `docs/ARCHITECTURE_MAP.md`, `docs/MODULE_REFERENCE.md`, `docs/DATA_FLOW.md`, `docs/DEPENDENCY_GRAPH.md`, `docs/DEVELOPMENT_GUIDE.md`, `docs/DECISION_LOG.md`, `docs/ENGINE_EVOLUTION_ROADMAP.md`, and `docs/CORE_V0_1_VALIDATION_PLAN.md`.
   - Validated `UVMMnistCNN` on the real MNIST IDX dataset (`54,000` train / `6,000` val / `10,000` held-out test) on CPU, achieving `98.73%` held-out test accuracy (`0.0418` loss) in `141.71s`.
 

@@ -1,6 +1,6 @@
 # UVM — Development Roadmap
 
-**Document Status:** UVM Core v0.1 (`Implemented — Awaiting Owner Review`)  
+**Document Status:** `UVM Core v0.1` & `UVM GPU Foundation` Merged on `main` (`UVM Core v0.2` Not Started)  
 **Versioning Policy:** Development goals are tracked by named **Milestones**. Shipped software releases follow **Semantic Versioning** (`v0.1.0`, `v0.2.0`, `v1.0.0`, etc.). Milestone names describe development goals; release versions describe actual released software.  
 **Governance Rule:** Do not begin the next milestone until the current milestone has passed its acceptance criteria and received project-owner approval.
 
@@ -11,7 +11,7 @@
 | # | Milestone Name | Target Release | Completion Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | `v0.0.1-plan` (Docs & Repo Structure) | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `Implemented (Awaiting Review)` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
 | 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
@@ -52,7 +52,7 @@
 
 ## 2. UVM Core v0.1
 
-- **Completion Status:** `Implemented (Awaiting Owner Review)`
+- **Completion Status:** `Merged on main (Release Tag Pending)` (including auxiliary **UVM GPU Foundation** readiness)
 - **Target Release:** `v0.1.0`
 - **Objectives:**
   - Implement UVM's foundational neural network engine from scratch (module/parameter abstractions, random initialization, core CNN layers, cross-entropy loss, custom SGD/Adam optimizers, training/evaluation loops, safe checkpoints, and device management) validated on an initial custom MNIST CNN.

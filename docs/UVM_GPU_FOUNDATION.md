@@ -1,6 +1,6 @@
 # UVM — GPU Foundation Architecture & Environment Report
 
-**Milestone:** `UVM GPU Foundation` (Feature Branch: `uvm/gpu-foundation`)  
+**Milestone:** `UVM GPU Foundation` (`Merged into main`)  
 **Scope:** Prepare UVM's device, memory telemetry, safe transfer, optimizer/trainer device-consistency, and test infrastructure for NVIDIA GPU training—without implementing any detector architecture or pretrained framework wrappers yet.
 
 ---
@@ -18,7 +18,7 @@ Verified directly on the local Windows workspace (`C:\UVM`):
 | **NVIDIA Driver / `nvidia-smi`** | Not present on PATH or standard Windows NVSMI locations | No GPU driver detected |
 | **CUDA Device Availability** | `torch.cuda.is_available() == False`, `device_count=0` | Hardware unavailable locally |
 
-> **Verification Honesty Rule:** Because CUDA hardware and a CUDA-enabled PyTorch build are unavailable on this host, **CUDA execution is NOT physically verified locally**. All CUDA hardware tests execute in Google Colab or on a compatible Windows NVIDIA machine and skip transparently (`@pytest.mark.cuda`) on CPU-only hosts.
+> **Verification Honesty Rule:** Because CUDA hardware and a CUDA-enabled PyTorch build are unavailable on the local Windows host, **CUDA execution is NOT physically verified locally**. Historical Tesla T4 checks passed on `uvm/gpu-foundation` prior to merge; post-merge CUDA verification on `main` must be re-executed in Google Colab or on a compatible Windows NVIDIA machine. All `@pytest.mark.cuda` tests skip transparently on CPU-only hosts.
 
 ---
 
@@ -47,7 +47,7 @@ trained_models/
 
 ---
 
-## 3. UVM Device & CUDA Infrastructure (`v0.1.0` + `uvm/gpu-foundation`)
+## 3. UVM Device & CUDA Infrastructure (`main`)
 
 ### Implemented Capabilities
 - **Strict Selection, Canonical Normalization & Optional Fallback (`uvm.core.device`):**

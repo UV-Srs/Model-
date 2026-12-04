@@ -20,11 +20,11 @@ This guide provides the exact commands to validate and run UVM GPU training on *
        print("GPU:", torch.cuda.get_device_name(0))
    ```
 
-3. **Clone Repository and Checkout `uvm/gpu-foundation`:**
+3. **Clone Repository (`main` branch):**
    ```bash
    !git clone https://github.com/UV-Srs/Model-.git /content/UVM
    %cd /content/UVM
-   !git checkout uvm/gpu-foundation
+   !git checkout main
    ```
 
 4. **Install UVM in Editable Mode & Dev Tools (using Colab's preinstalled CUDA PyTorch):**
