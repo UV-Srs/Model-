@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Milestone: UVM GPU Foundation (`uvm/gpu-foundation`):**
+  - Extended `uvm.core.device` with `allow_cpu_fallback`, CUDA memory telemetry (`get_cuda_memory_stats`, `reset_cuda_peak_memory_stats`, `empty_cuda_cache`), module/tensor device consistency validators (`get_module_device`, `ensure_module_device`, `ensure_model_and_tensors_on_same_device`), OOM-safe `move_to_device`, and expanded `get_device_info` hardware metadata.
+  - Added `Optimizer.to(device)` and per-parameter gradient/state device validation in `SGD` and `Adam`; updated `Trainer`, `evaluate_classifier`, and `load_checkpoint(..., device=...)` for seamless cross-device execution and CPU/CUDA consistency.
+  - Updated `UVMParameter.to` and `UVMModule.to` with `non_blocking` support, OOM error wrapping (`UVMDeviceError`), and no-op gradient preservation; updated `set_seed(..., deterministic=True)` to configure `torch.backends.cudnn` determinism when CUDA is available.
+  - Added [tests/device/test_gpu_foundation.py](tests/device/test_gpu_foundation.py) and [examples/train_gpu_foundation.py](examples/train_gpu_foundation.py).
+  - Authored [docs/UVM_GPU_FOUNDATION.md](docs/UVM_GPU_FOUNDATION.md), [docs/UVM_GPU_VALIDATION.md](docs/UVM_GPU_VALIDATION.md), and [docs/UVM_GPU_TRAINING_GUIDE.md](docs/UVM_GPU_TRAINING_GUIDE.md).
+
 ### Changed
 - **Core v0.1 Release-Readiness Cleanups (`uvm/core1`):**
   - Moved `parse_pair` and `assert_finite` into `uvm/core/validation.py` (preserving backward-compatible re-exports in `uvm.ops`) to eliminate cross-boundary private imports.

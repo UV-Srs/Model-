@@ -56,4 +56,8 @@ def set_seed(seed: int, deterministic: bool | None = None) -> int:
 
     if deterministic is not None:
         torch.use_deterministic_algorithms(deterministic, warn_only=True)
+        if torch.cuda.is_available():
+            torch.backends.cudnn.deterministic = deterministic
+            if deterministic:
+                torch.backends.cudnn.benchmark = False
     return seed

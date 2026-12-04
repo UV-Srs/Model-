@@ -133,6 +133,7 @@ def load_checkpoint(
     *,
     optimizer: Optimizer | None = None,
     expected_architecture_config: Mapping[str, Any] | None = None,
+    device: str | torch.device | None = None,
     strict: bool = True,
 ) -> dict[str, Any]:
     """Load and validate a UVM checkpoint into ``model`` and optional ``optimizer``."""
@@ -159,6 +160,9 @@ def load_checkpoint(
             raise UVMCheckpointError(
                 f"Architecture config hash mismatch: expected {expected_hash}, got {actual_hash}."
             )
+
+    if device is not None:
+        model.to(device)
 
     model_state = payload.get("model_state_dict")
     if not isinstance(model_state, Mapping):
