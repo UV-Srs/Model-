@@ -1,0 +1,82 @@
+# UVM Core v0.2 — Component & Training Stability Guide
+
+**Milestone:** `UVM Core v0.2` (`v0.2.0-dev` on branch `uvm/core2`)  
+**Status:** Implemented & CPU-Validated (Physical CUDA Verification on Google Colab Tesla T4 Pending)  
+
+---
+
+## 1. PyTorch Backend Boundary
+
+All Core v0.2 modules preserve UVM's strict separation rules:
+- **Zero `torch.nn.*` or `torch.optim.*` module/class wrapping:** `BatchNorm2d`, `LayerNorm`, `LeakyReLU`, `SiLU`, `GELU`, `ResidualBlock`, `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`, `clip_grad_norm_`, and `clip_grad_value_` are implemented directly on `UVMModule`, `UVMParameter`, `uvm.ops.*`, and `Optimizer`.
+- **Current Autograd Contract:** Elementary `torch.Tensor` kernels and `torch.autograd` remain the execution/differentiation backend behind `uvm.ops` (no custom `uvm.autograd` engine is claimed yet).
+
+---
+
+## 2. Public APIs, Math & Configuration Options
+
+### A. `BatchNorm2d` (`uvm.layers.normalization` / `uvm.ops.batch_norm2d`)
+- **Signature:** `BatchNorm2d(num_features, eps=1e-5, momentum=0.1, affine=True, track_running_stats=True, device=None, dtype=None)`
+- **Math:** Over `(N, C, H, W)`, computes per-channel mean and biased variance across `(N, H, W)` in `train()` mode (`running_var` updated with Bessel-corrected `M / (M - 1)` where `M = N * H * W`), or normalizes using stored running buffers in `eval()` mode (`num_batches_tracked` tracks steps; `momentum=None` uses cumulative average `1 / N_batches`).
+- **Known Limitations:** Requires `N * H * W > 1` in `train()` mode when `track_running_stats=True`.
+
+### B. `LayerNorm` (`uvm.layers.normalization` / `uvm.ops.layer_norm`)
+- **Signature:** `LayerNorm(normalized_shape, eps=1e-5, elementwise_affine=True, bias=True, device=None, dtype=None)`
+- **Math:** Reduces mean and biased variance over trailing `normalized_shape` axes (`(*, *normalized_shape)`), normalizing and broadcasting optional affine `weight`/`bias`.
+
+### C. `ResidualBlock` (`uvm.layers.blocks`) & Activations (`uvm.layers.activations`)
+- **Signature:** `ResidualBlock(in_channels, out_channels, stride=1, *, kernel_size=3, padding=None, dilation=1, groups=1, norm="batchnorm", norm_spatial_shape=None, activation="relu", bias=None, residual_scale=1.0, zero_init_residual=False, device=None, dtype=None)`
+- **Paths:** `Conv2d -> [Norm] -> [Act1] -> Conv2d -> [Norm]`; identity shortcut when `in_channels == out_channels` and `stride == (1, 1)`, else `1x1 Conv2d(stride) -> [Norm]` projection; merges `act2(residual_scale * main + skip)`.
+- **Normalization Note:** Using `norm="layernorm"` on 4D tensors requires passing `norm_spatial_shape=(H_out, W_out)` (or a custom `norm` callable `Callable[[int], UVMModule]`).
+
+### D. Learning-Rate Schedulers (`uvm.training.schedulers`)
+- **Implementations:** `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR` (all inheriting `LRScheduler`).
+- **Stepping Contract:** `Trainer.fit(..., scheduler=..., scheduler_step_on="epoch")` steps once per epoch at epoch end (default) or once per batch update when `scheduler_step_on="batch"`.
+- **Boundary Note:** `CosineAnnealingLR` clamps `progress = min(max(epoch, 0), T_max) / T_max`, avoiding zero-division bugs past `T_max`. `state_dict()` / `load_state_dict()` preserve `base_lr`, `last_epoch`, and sync `optimizer.set_lr(...)`.
+
+### E. Gradient Clipping (`uvm.training.clipping`)
+- `clip_grad_norm_(parameters, max_norm, norm_type=2.0, *, error_if_nonfinite=True) -> GradNormStats`
+- `clip_grad_value_(parameters, clip_value, *, error_if_nonfinite=True) -> GradValueStats`
+- Skips frozen / `grad is None` parameters, returns exact clipping statistics, and raises `UVMNumericalError` before modifying any gradient if `NaN`/`Inf` is present.
+
+### F. `TrainingHistory` (`uvm.training.history`) & Callbacks (`uvm.training.callbacks`)
+- `TrainingHistory`: Implements `Sequence[EpochMetrics]` (`len`, indexing, iteration), tracks losses, accuracies, LR, epoch durations, arbitrary custom scalar metrics, schema-consistency validation, `get_series()`, `best_epoch()`, `to_dict()`, and atomic `save()` / `load()`.
+- `CallbackList` & Built-ins (`EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`): Deterministic ordered dispatch over `on_train_{begin,end}`, `on_epoch_{begin,end}`, and `on_batch_{begin,end}`; full `state_dict()` support; unmodified exception propagation; zero hidden mutation of model weights or optimizer LR.
+
+### G. Reproducibility & Checkpoints (`uvm.core.reproducibility`, `uvm.training.checkpoint`)
+- Added `get_rng_state()`, `set_rng_state()`, `create_generator()`, `deterministic_shuffle_indices()`, `normalize_experiment_config()`, `compute_experiment_config_hash()`, and `capture_reproducibility_metadata()`.
+- `CHECKPOINT_FORMAT_VERSION = 2` (`SUPPORTED_CHECKPOINT_FORMAT_VERSIONS = (1, 2)`) stays backward-compatible with `v0.1.0` checkpoints while storing optional scheduler, history, RNG (`weights_only=True` safe), and experiment config metadata.
+- **Explicit Limitation:** Bitwise determinism is **not** guaranteed across different CPU/GPU hardware, CPU vs. CUDA, or PyTorch ops lacking deterministic GPU kernels (`warn_only=True`).
+
+---
+
+## 3. Usage Example
+
+```python
+from uvm.layers import CrossEntropyLoss, ResidualBlock
+from uvm.training import (
+    Adam,
+    CosineAnnealingLR,
+    EarlyStopping,
+    LearningRateMonitor,
+    Trainer,
+)
+
+block = ResidualBlock(8, 16, stride=2, norm="batchnorm", activation="silu")
+```
+
+Run the end-to-end Core v0.2 script locally on CPU:
+```powershell
+.\.venv\Scripts\python.exe examples/train_core_v0_2.py --device cpu --epochs 6
+```
+
+Run physical GPU validation on Google Colab (Tesla T4):
+```bash
+git fetch origin && git checkout uvm/core2
+pip install -e ".[dev]" --no-deps
+pytest -m cuda -v
+pytest -v
+ruff check .
+mypy uvm
+python examples/train_core_v0_2.py --device cuda --epochs 6
+```

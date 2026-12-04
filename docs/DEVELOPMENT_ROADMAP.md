@@ -1,6 +1,6 @@
 # UVM — Development Roadmap
 
-**Document Status:** `UVM Core v0.1` & `UVM GPU Foundation` Merged on `main` (`UVM Core v0.2` Not Started)  
+**Document Status:** `UVM Core v0.1` & `UVM GPU Foundation` Merged on `main`; `UVM Core v0.2` Implemented on `uvm/core2` (CPU Validated, CUDA Pending)  
 **Versioning Policy:** Development goals are tracked by named **Milestones**. Shipped software releases follow **Semantic Versioning** (`v0.1.0`, `v0.2.0`, `v1.0.0`, etc.). Milestone names describe development goals; release versions describe actual released software.  
 **Governance Rule:** Do not begin the next milestone until the current milestone has passed its acceptance criteria and received project-owner approval.
 
@@ -12,7 +12,7 @@
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | `v0.0.1-plan` (Docs & Repo Structure) | `Completed (Approved)` |
 | 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (CPU Validated, CUDA Pending)` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
 | 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
@@ -82,24 +82,26 @@
 
 ## 3. UVM Core v0.2
 
-- **Completion Status:** `Not Started`
+- **Completion Status:** `Implemented on uvm/core2 (CPU Validated, CUDA Pending)`
 - **Target Release:** `v0.2.0`
 - **Objectives:**
   - Expand the core engine for deep-network training stability, normalization, residual connectivity, learning-rate scheduling, gradient clipping, callbacks, history tracking, and strict reproducibility controls.
 - **Deliverables:**
-  - `uvm.layers`: `BatchNorm2d` (distinct `train()` / `eval()` statistics), `LayerNorm`, `ResidualBlock` (configurable projection skip connection).
-  - `uvm.layers.init`: Fan-in/fan-out Kaiming/Xavier normal & uniform variants and residual scaling helpers.
-  - `uvm.training`: LR schedulers (`StepLR`, `CosineAnnealingLR`, `LinearWarmupLR`), `clip_grad_norm_`, `clip_grad_value_`, optimizer param-group configuration, callbacks (`EarlyStopping`, `CheckpointCallback`, `MetricsLogger`), `TrainingHistory`, and full seed/environment snapshot controls.
+  - `uvm.ops`: `batch_norm2d`, `layer_norm`, `leaky_relu`, `silu`, `gelu`.
+  - `uvm.layers`: `BatchNorm2d` (distinct `train()` / `eval()` statistics), `LayerNorm`, `LeakyReLU`, `SiLU`, `GELU`, `ResidualBlock` (configurable identity/projection skip connection, norm, activation, stride, and residual scale).
+  - `uvm.core.reproducibility`: `get_rng_state`, `set_rng_state`, `create_generator`, `deterministic_shuffle_indices`, `normalize_experiment_config`, `compute_experiment_config_hash`, `capture_reproducibility_metadata`, and explicit `REPRODUCIBILITY_LIMITATIONS`.
+  - `uvm.training`: LR schedulers (`StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`), `clip_grad_norm_`, `clip_grad_value_`, `Optimizer.get_lr()` / `set_lr()`, callbacks (`EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`), `TrainingHistory`, backward-compatible `v2` checkpointing, and `Trainer` integration.
 - **Dependencies:** Completion and approval of **UVM Core v0.1**.
 - **Acceptance Criteria:**
   - `BatchNorm2d` and `LayerNorm` match analytical normalization formulas and update running statistics only in `train()` mode.
   - `ResidualBlock` sustains stable gradient flow across multi-block stacks with zero `NaN`/`Inf`.
-  - Schedulers and gradient clipping pass analytical step-by-step checks.
-  - Repeated runs with identical seeds produce identical CPU training histories.
+  - Schedulers and gradient clipping pass analytical step-by-step checks and checkpoint resume checks.
+  - Repeated runs with identical seeds produce identical CPU training histories and resumed checkpoints match uninterrupted training.
+  - Physical CUDA verification on Google Colab Tesla T4 passes all Core v0.2 checks before merge/tag approval.
 - **Testing Requirements:**
-  - Unit, `float64` `gradcheck`, `train()` vs. `eval()` mode behavior tests, gradient norm bound tests, callback lifecycle tests, and determinism regression tests.
+  - Unit, `float64` `gradcheck`, `train()` vs. `eval()` mode behavior tests, gradient norm/value clipping tests, callback lifecycle tests, integration resume tests, and physical CPU/CUDA validation.
 - **Documentation Requirements:**
-  - Updated layer/scheduler/callback docstrings, training stability guide in `docs/`, and `CHANGELOG.md` entry for `v0.2.0`.
+  - Updated layer/scheduler/callback docstrings, [docs/CORE_V0_2_GUIDE.md](CORE_V0_2_GUIDE.md), updated standards/testing/roadmap/architecture docs, and `CHANGELOG.md` entry.
 
 ---
 

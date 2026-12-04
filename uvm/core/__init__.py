@@ -30,10 +30,21 @@ from uvm.core.exceptions import (
 from uvm.core.identity import generate_model_id
 from uvm.core.module import UVMModule
 from uvm.core.parameter import UVMParameter
-from uvm.core.reproducibility import set_seed
+from uvm.core.reproducibility import (
+    REPRODUCIBILITY_LIMITATIONS,
+    capture_reproducibility_metadata,
+    compute_experiment_config_hash,
+    create_generator,
+    deterministic_shuffle_indices,
+    get_rng_state,
+    normalize_experiment_config,
+    set_rng_state,
+    set_seed,
+)
 from uvm.core.validation import assert_finite, parse_pair
 
 __all__ = [
+    "REPRODUCIBILITY_LIMITATIONS",
     "UVMCheckpointError",
     "UVMConfigError",
     "UVMDataValidationError",
@@ -45,6 +56,10 @@ __all__ = [
     "UVMParameter",
     "UVMShapeError",
     "assert_finite",
+    "capture_reproducibility_metadata",
+    "compute_experiment_config_hash",
+    "create_generator",
+    "deterministic_shuffle_indices",
     "devices_match",
     "empty_cuda_cache",
     "ensure_model_and_tensors_on_same_device",
@@ -54,11 +69,14 @@ __all__ = [
     "get_cuda_memory_stats",
     "get_device_info",
     "get_module_device",
+    "get_rng_state",
     "is_cuda_available",
     "move_to_device",
     "normalize_device",
+    "normalize_experiment_config",
     "parse_pair",
     "reset_cuda_peak_memory_stats",
     "resolve_device",
+    "set_rng_state",
     "set_seed",
 ]

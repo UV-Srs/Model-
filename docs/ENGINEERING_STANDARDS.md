@@ -68,8 +68,12 @@ All UVM errors inherit from `UVMError`:
   - Centralize device resolution in `uvm.core.device.resolve_device(device: str | torch.device | None = None)`.
   - If `"cuda"` is explicitly requested when CUDA is unavailable, raise `UVMDeviceError` loudly rather than silently falling back; if `"auto"` or `None` is requested, select CUDA if available else CPU and log/record the resolved device.
 - **Reproducibility:**
-  - Every experiment, training run, and test must support explicit random seed control (`set_seed(seed, deterministic=...)`).
-  - Record Python version, PyTorch version, device type, resolved seed, and config snapshot in `training_metadata.json`.
+  - Every experiment, training run, and test must support explicit random seed control (`set_seed(seed, deterministic=...)`), isolated generators (`create_generator`), deterministic epoch shuffling (`deterministic_shuffle_indices`), and RNG snapshot capture (`get_rng_state`/`set_rng_state`).
+  - Record Python version, PyTorch version, device type, resolved seed, deterministic flags, config hash, and explicit reproducibility limitations via `capture_reproducibility_metadata(...)` in `training_metadata.json`.
+- **Schedulers, Gradient Clipping & Callbacks (`UVM Core v0.2`):**
+  - Scheduler stepping boundaries must be documented and explicit: `Trainer.fit()` steps `LRScheduler` once per epoch by default (`scheduler_step_on="epoch"`), or per batch update when `scheduler_step_on="batch"`.
+  - Gradient clipping validates finite thresholds and fails loudly (`UVMNumericalError`) on non-finite gradients by default (`error_if_nonfinite=True`) before mutating gradients.
+  - Callbacks run in strict list order, never swallow exceptions, and must never silently modify model weights or optimizer learning rates.
 
 ---
 

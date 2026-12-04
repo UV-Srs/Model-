@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main` (release tagging and **UVM Core v0.2** await owner approval). **UVM Foundation** is approved and closed.
+> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main`. **UVM Core v0.2** is implemented on branch `uvm/core2` (CPU validation green; physical CUDA verification on Colab Tesla T4 and owner review pending). **UVM Foundation** is approved and closed.
 
 ---
 
@@ -22,7 +22,7 @@ Milestone names describe development goals; released software uses semantic vers
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
 | 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (CPU Validated, CUDA Pending)` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
 | 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
@@ -42,6 +42,9 @@ Milestone names describe development goals; released software uses semantic vers
 # Run the custom CNN benchmark (synthetic 28x28 10-class digits, or local IDX files in datasets/mnist/)
 python examples/train_mnist_cnn.py --synthetic --epochs 6
 
+# Run the Core v0.2 residual CNN + scheduler + clipping + callbacks + resume verification script
+python examples/train_core_v0_2.py --epochs 6
+
 # Run the automated test suite and static checks
 pytest -v
 ruff check .
@@ -59,6 +62,7 @@ mypy uvm
 - [Testing & Scientific Validation Strategy](docs/TESTING_STRATEGY.md)
 - [Dependency & Environment Plan](docs/DEPENDENCY_PLAN.md)
 - [Repository & Project Structure](docs/PROJECT_STRUCTURE.md)
+- [Core v0.2 Components & Training Guide](docs/CORE_V0_2_GUIDE.md)
 - [GPU Foundation & Colab Guide](docs/UVM_GPU_TRAINING_GUIDE.md)
 - [Contributing & GitHub Conventions](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)

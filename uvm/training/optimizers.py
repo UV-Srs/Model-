@@ -82,6 +82,19 @@ class Optimizer:
         for param in self.params:
             param.zero_grad(set_to_none=set_to_none)
 
+    def get_lr(self) -> float:
+        """Return the current scalar learning rate of this optimizer."""
+        if hasattr(self, "lr"):
+            return float(self.lr)
+        return float(self.defaults["lr"])
+
+    def set_lr(self, lr: float) -> None:
+        """Set the scalar learning rate after validating it is finite and >= 0."""
+        lr_val = _validate_non_negative_float(lr, "lr")
+        self.defaults["lr"] = lr_val
+        if hasattr(self, "lr"):
+            self.lr = lr_val
+
     def to(self, device: str | torch.device | None = None) -> Self:
         """Move all optimizer state tensors to ``device`` safely."""
         target = resolve_device(device)
@@ -157,6 +170,9 @@ class Optimizer:
                 else:
                     restored_entry[key] = val
             restored[idx] = restored_entry
+        raw_defaults = state_dict.get("defaults")
+        if isinstance(raw_defaults, Mapping) and "lr" in raw_defaults:
+            self.set_lr(float(raw_defaults["lr"]))
         self.state = restored
 
 

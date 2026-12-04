@@ -1,42 +1,71 @@
 """Stateless activation operations.
 
 Purpose & Math:
-    Compute elementwise ``ReLU(x) = max(0, x)`` via ``torch.clamp_min``.
+    Compute elementwise non-linear activations using elementary PyTorch tensor
+    operations without calling ``torch.nn.*`` or ``torch.nn.functional.*``:
+    - ``relu(x) = max(0, x)``
+    - ``leaky_relu(x, negative_slope=0.01) = max(0, x) + negative_slope * min(0, x)``
+    - ``silu(x) = x * sigmoid(x)``
+    - ``gelu(x) = 0.5 * x * (1 + erf(x / sqrt(2)))``
 
 Tensor Shapes:
     Arbitrary floating-point tensor shape ``(*) -> (*)``.
 
 Public Interfaces:
-    ``relu(x) -> torch.Tensor``
+    ``relu``, ``leaky_relu``, ``silu``, ``gelu``.
 
 Dependencies:
-    ``torch``, ``uvm.core.exceptions``.
+    ``math``, ``torch``, ``uvm.core.exceptions``.
 
 Error Conditions:
-    Raises ``UVMConfigError`` if ``x`` is not a floating-point ``torch.Tensor``.
+    Raises ``UVMConfigError`` if ``x`` is not a floating-point ``torch.Tensor`` or
+    activation hyperparameters are invalid.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
 from uvm.core.exceptions import UVMConfigError
 
 
-def relu(x: torch.Tensor) -> torch.Tensor:
-    """Compute elementwise Rectified Linear Unit ``max(0, x)``.
-
-    Args:
-        x: Floating-point input tensor of arbitrary shape.
-
-    Returns:
-        Tensor of the same shape, dtype, and device as ``x``.
-
-    Raises:
-        UVMConfigError: If ``x`` is not a floating-point ``torch.Tensor``.
-    """
+def _validate_floating_tensor(x: torch.Tensor, op_name: str) -> None:
     if not isinstance(x, torch.Tensor):
-        raise UVMConfigError(f"relu() expects a torch.Tensor, got {type(x).__name__}.")
+        raise UVMConfigError(f"{op_name}() expects a torch.Tensor, got {type(x).__name__}.")
     if not x.is_floating_point():
-        raise UVMConfigError(f"relu() expects a floating-point tensor, got {x.dtype}.")
+        raise UVMConfigError(
+            f"{op_name}() expects a floating-point tensor, got {x.dtype}."
+        )
+
+
+def relu(x: torch.Tensor) -> torch.Tensor:
+    """Compute elementwise Rectified Linear Unit ``max(0, x)``."""
+    _validate_floating_tensor(x, "relu")
     return torch.clamp_min(x, 0)
+
+
+def leaky_relu(x: torch.Tensor, negative_slope: float = 0.01) -> torch.Tensor:
+    """Compute elementwise LeakyReLU: ``x`` if ``x >= 0`` else ``negative_slope * x``."""
+    _validate_floating_tensor(x, "leaky_relu")
+    if isinstance(negative_slope, bool) or not isinstance(negative_slope, (int, float)):
+        raise UVMConfigError(
+            f"negative_slope must be a finite float, got {negative_slope!r}."
+        )
+    slope = float(negative_slope)
+    if not math.isfinite(slope):
+        raise UVMConfigError(f"negative_slope must be finite, got {negative_slope!r}.")
+    return torch.clamp_min(x, 0) + slope * torch.clamp_max(x, 0)
+
+
+def silu(x: torch.Tensor) -> torch.Tensor:
+    """Compute elementwise Sigmoid Linear Unit (SiLU / Swish): ``x * sigmoid(x)``."""
+    _validate_floating_tensor(x, "silu")
+    return x * torch.sigmoid(x)
+
+
+def gelu(x: torch.Tensor) -> torch.Tensor:
+    """Compute exact GELU: ``0.5 * x * (1 + erf(x / sqrt(2)))``."""
+    _validate_floating_tensor(x, "gelu")
+    return 0.5 * x * (1.0 + torch.erf(x / math.sqrt(2.0)))

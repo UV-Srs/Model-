@@ -1,6 +1,6 @@
 # UVM — Verified Dependency Graph
 
-**Applies To:** `UVM Core v0.1` (`v0.1.0`)  
+**Applies To:** `UVM Core v0.2` (`uvm/core2`)  
 **Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py`.
 
 ---
@@ -41,7 +41,7 @@ flowchart TD
   - `exceptions.py` -> *(stdlib only)*
   - `device.py` -> `uvm.core.exceptions`
   - `identity.py` -> `uvm.core.exceptions`
-  - `reproducibility.py` -> `uvm.core.exceptions` (`numpy`, `torch`)
+  - `reproducibility.py` -> `uvm.core.device`, `uvm.core.exceptions` (`hashlib`, `json`, `platform`, `random`, `numpy`, `torch`)
   - `validation.py` -> `uvm.core.exceptions` (`torch`)
   - `parameter.py` -> `uvm.core.device`, `uvm.core.exceptions`
   - `module.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.parameter`
@@ -51,10 +51,13 @@ flowchart TD
   - `linear.py` -> `uvm.core.device`, `uvm.core.exceptions`
   - `conv.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.validation`
   - `pooling.py` -> `uvm.core.exceptions`, `uvm.core.validation`
+  - `normalization.py` -> `uvm.core.device`, `uvm.core.exceptions` (`math`, `torch`)
   - `losses.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.validation`
 - `uvm.layers`:
   - `init.py` -> `uvm.core.exceptions`, `uvm.core.parameter`
-  - `activations.py` -> `uvm.core.module`, `uvm.ops.activations`
+  - `activations.py` -> `uvm.core.exceptions`, `uvm.core.module`, `uvm.ops.activations`
+  - `normalization.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops.normalization`
+  - `blocks.py` -> `uvm.core.*`, `uvm.layers.{activations,containers,conv,init,normalization}`
   - `containers.py` -> `uvm.core.exceptions`, `uvm.core.module`
   - `linear.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops.linear`
   - `conv.py` -> `uvm.core.*`, `uvm.layers.init`, `uvm.ops.conv`
@@ -69,9 +72,13 @@ flowchart TD
 - `uvm.evaluation`:
   - `evaluator.py` -> `uvm.core.*`, `uvm.layers.losses`
 - `uvm.training`:
-  - `optimizers.py` -> `uvm.core.exceptions`, `uvm.core.parameter`
-  - `checkpoint.py` -> `uvm.core.exceptions`, `uvm.core.module`, `uvm.training.optimizers`
-  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.training.optimizers`
+  - `optimizers.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.parameter`
+  - `schedulers.py` -> `uvm.core.exceptions`, `uvm.training.optimizers`
+  - `clipping.py` -> `uvm.core.exceptions`, `uvm.core.module`, `uvm.core.parameter`
+  - `history.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility`
+  - `checkpoint.py` -> `uvm.core.{exceptions,module,reproducibility}`, `uvm.training.{history,optimizers,schedulers}`
+  - `callbacks.py` -> `uvm.core.{exceptions,module,reproducibility}`, `uvm.training.{checkpoint,history,optimizers,schedulers}`
+  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.training.{callbacks,clipping,history,optimizers,schedulers}`
 
 ---
 

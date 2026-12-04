@@ -1,16 +1,19 @@
 """Atomic checkpointing and independent model bundle persistence.
 
 Purpose:
-    Save and restore model/optimizer state atomically using ``mkstemp`` + ``os.replace``,
-    and guarantee model independence by writing isolated ``<model_id>`` bundles.
+    Save and restore model, optimizer, scheduler, training history, RNG state, and
+    reproducibility configuration atomically using ``mkstemp`` + ``os.replace``, while
+    guaranteeing model independence via isolated ``<model_id>`` bundles.
 
 Public Interfaces:
-    ``CHECKPOINT_FORMAT_VERSION``, ``compute_config_hash``, ``save_checkpoint``,
-    ``load_checkpoint``, ``save_independent_model``.
+    ``CHECKPOINT_FORMAT_VERSION``, ``SUPPORTED_CHECKPOINT_FORMAT_VERSIONS``,
+    ``compute_config_hash``, ``save_checkpoint``, ``load_checkpoint``,
+    ``save_independent_model``.
 
 Dependencies:
-    ``hashlib``, ``json``, ``os``, ``tempfile``, ``pathlib.Path``, ``torch``,
-    ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.training.optimizers``.
+    ``json``, ``os``, ``tempfile``, ``pathlib.Path``, ``torch``,
+    ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.core.reproducibility``,
+    ``uvm.training.history``, ``uvm.training.optimizers``, ``uvm.training.schedulers``.
 
 Error Conditions:
     Raises ``UVMCheckpointError`` on missing/corrupt files, unsupported format versions,
@@ -23,7 +26,6 @@ Known Limitations:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import tempfile
@@ -36,15 +38,22 @@ import torch
 
 from uvm.core.exceptions import UVMCheckpointError
 from uvm.core.module import UVMModule
+from uvm.core.reproducibility import (
+    compute_experiment_config_hash,
+    normalize_experiment_config,
+    set_rng_state,
+)
+from uvm.training.history import TrainingHistory
 from uvm.training.optimizers import Optimizer
+from uvm.training.schedulers import LRScheduler
 
-CHECKPOINT_FORMAT_VERSION = 1
+CHECKPOINT_FORMAT_VERSION = 2
+SUPPORTED_CHECKPOINT_FORMAT_VERSIONS: tuple[int, ...] = (1, 2)
 
 
 def compute_config_hash(config: Mapping[str, Any]) -> str:
     """Compute a deterministic SHA-256 hex digest for a JSON-serializable config."""
-    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return compute_experiment_config_hash(config)
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
@@ -85,8 +94,13 @@ def save_checkpoint(
     architecture_name: str,
     architecture_config: Mapping[str, Any],
     optimizer: Optimizer | None = None,
+    scheduler: LRScheduler | None = None,
     epoch: int = 0,
     metrics: Mapping[str, Any] | None = None,
+    history: TrainingHistory | None = None,
+    rng_state: Mapping[str, Any] | None = None,
+    reproducibility_metadata: Mapping[str, Any] | None = None,
+    training_config: Mapping[str, Any] | None = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> Path:
     """Atomically save a UVM checkpoint with schema version and architecture hash."""
@@ -109,6 +123,17 @@ def save_checkpoint(
             "state": cpu_opt_state,
         }
 
+    sched_state = scheduler.state_dict() if scheduler is not None else None
+    hist_payload = history.to_dict() if history is not None else None
+    norm_train_cfg = (
+        normalize_experiment_config(training_config) if training_config is not None else None
+    )
+    norm_repro = (
+        normalize_experiment_config(reproducibility_metadata)
+        if reproducibility_metadata is not None
+        else None
+    )
+
     payload: dict[str, Any] = {
         "format_version": CHECKPOINT_FORMAT_VERSION,
         "saved_at_utc": datetime.now(UTC).isoformat(),
@@ -122,6 +147,11 @@ def save_checkpoint(
         "extra_metadata": dict(extra_metadata) if extra_metadata is not None else {},
         "model_state_dict": cpu_state,
         "optimizer_state_dict": opt_state,
+        "scheduler_state_dict": sched_state,
+        "training_history": hist_payload,
+        "rng_state": dict(rng_state) if rng_state is not None else None,
+        "reproducibility_metadata": norm_repro,
+        "training_config": norm_train_cfg,
     }
     _atomic_torch_save(target, payload)
     return target
@@ -132,11 +162,13 @@ def load_checkpoint(
     model: UVMModule,
     *,
     optimizer: Optimizer | None = None,
+    scheduler: LRScheduler | None = None,
     expected_architecture_config: Mapping[str, Any] | None = None,
     device: str | torch.device | None = None,
     strict: bool = True,
+    restore_rng: bool = False,
 ) -> dict[str, Any]:
-    """Load and validate a UVM checkpoint into ``model`` and optional ``optimizer``."""
+    """Load and validate a v1/v2 UVM checkpoint into ``model`` and optional state."""
     target = Path(path)
     if not target.is_file():
         raise UVMCheckpointError(f"Checkpoint file not found: {target}")
@@ -148,10 +180,11 @@ def load_checkpoint(
 
     if not isinstance(payload, dict):
         raise UVMCheckpointError(f"Invalid checkpoint payload type in {target}.")
-    if payload.get("format_version") != CHECKPOINT_FORMAT_VERSION:
+    fmt_version = payload.get("format_version")
+    if fmt_version not in SUPPORTED_CHECKPOINT_FORMAT_VERSIONS:
         raise UVMCheckpointError(
-            f"Unsupported checkpoint format_version {payload.get('format_version')!r}; "
-            f"expected {CHECKPOINT_FORMAT_VERSION}."
+            f"Unsupported checkpoint format_version {fmt_version!r}; "
+            f"supported versions: {SUPPORTED_CHECKPOINT_FORMAT_VERSIONS}."
         )
     if expected_architecture_config is not None:
         expected_hash = compute_config_hash(expected_architecture_config)
@@ -175,6 +208,18 @@ def load_checkpoint(
             raise UVMCheckpointError("Checkpoint missing 'optimizer_state_dict' for restore.")
         optimizer.load_state_dict(opt_state)
 
+    if scheduler is not None:
+        sched_state = payload.get("scheduler_state_dict")
+        if not isinstance(sched_state, Mapping):
+            raise UVMCheckpointError("Checkpoint missing 'scheduler_state_dict' for restore.")
+        scheduler.load_state_dict(sched_state)
+
+    if restore_rng:
+        rng_state = payload.get("rng_state")
+        if not isinstance(rng_state, Mapping):
+            raise UVMCheckpointError("Checkpoint missing 'rng_state' for RNG restoration.")
+        set_rng_state(rng_state)
+
     return payload
 
 
@@ -191,6 +236,11 @@ def save_independent_model(
     training_metadata: Mapping[str, Any],
     evaluation_metrics: Mapping[str, Any],
     optimizer: Optimizer | None = None,
+    scheduler: LRScheduler | None = None,
+    history: TrainingHistory | None = None,
+    rng_state: Mapping[str, Any] | None = None,
+    reproducibility_metadata: Mapping[str, Any] | None = None,
+    training_config: Mapping[str, Any] | None = None,
     epoch: int = 0,
 ) -> Path:
     """Persist a completely independent model directory under ``root_dir/<model_id>``.
@@ -220,8 +270,17 @@ def save_independent_model(
     _atomic_write_json(bundle_dir / "architecture_config.json", architecture_config)
     _atomic_write_json(bundle_dir / "labels.json", labels)
     _atomic_write_json(bundle_dir / "preprocessing_config.json", preprocessing_config)
-    _atomic_write_json(bundle_dir / "training_metadata.json", training_metadata)
+
+    meta_payload = dict(training_metadata)
+    if reproducibility_metadata is not None:
+        meta_payload["reproducibility"] = normalize_experiment_config(reproducibility_metadata)
+    if training_config is not None:
+        meta_payload["training_config"] = normalize_experiment_config(training_config)
+    _atomic_write_json(bundle_dir / "training_metadata.json", meta_payload)
     _atomic_write_json(bundle_dir / "evaluation_metrics.json", evaluation_metrics)
+
+    if history is not None:
+        history.save(bundle_dir / "training_history.json")
 
     save_checkpoint(
         bundle_dir / "checkpoints" / "model.pt",
@@ -231,7 +290,12 @@ def save_independent_model(
         architecture_name=architecture_name,
         architecture_config=architecture_config,
         optimizer=optimizer,
+        scheduler=scheduler,
         epoch=epoch,
         metrics=evaluation_metrics,
+        history=history,
+        rng_state=rng_state,
+        reproducibility_metadata=reproducibility_metadata,
+        training_config=training_config,
     )
     return bundle_dir

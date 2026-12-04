@@ -1,6 +1,6 @@
 # UVM (Universal Vision Model) — System Architecture
 
-**Document Status:** UVM Foundation (Proposed for Review)  
+**Document Status:** Updated for `UVM Core v0.2` (`uvm/core2` — CPU Validated, CUDA Pending)  
 **Project:** UVM — Universal Vision Model Ecosystem  
 **Target Runtime:** Python 3.11+ / PyTorch Tensor & Autograd Backend (CPU and compatible CUDA)
 
@@ -102,24 +102,24 @@ flowchart TD
    - `UVMModule`: Hierarchical module container supporting named parameters, buffers, child modules, `train(mode)`, `eval()`, `parameters()`, `named_parameters()`, `to(device)`, `state_dict()`, and `load_state_dict()`.
    - `UVMParameter`: Wrapper around `torch.Tensor` with explicit `requires_grad=True`, name/shape metadata, and `grad` accessors.
    - `device.py`: `resolve_device()`, CUDA availability detection, explicit CPU fallback, tensor/module device transfer validation.
-   - `reproducibility.py`: Deterministic seed setting (`random`, `numpy`, `torch`, optional deterministic algorithms) and RNG state snapshot metadata.
+   - `reproducibility.py`: Deterministic seed setting (`random`, `numpy`, `torch`, optional deterministic algorithms), RNG state snapshot/restore (`get_rng_state`, `set_rng_state`), isolated `torch.Generator` & epoch data-order shuffling (`deterministic_shuffle_indices`), experiment config normalization/hashing, and `capture_reproducibility_metadata`.
    - `exceptions.py`: Explicit exception hierarchy (`UVMError`, `UVMConfigError`, `UVMShapeError`, `UVMDataValidationError`, `UVMCheckpointError`, `UVMExportError`, `UVMDeviceError`, `UVMNumericalError`).
    - `identity.py`: Unique `model_id` and `run_id` generators.
 
 2. **`uvm/ops/` — Stateless Differentiable Operations (`UVM Core v0.1`+)**
-   - Pure functional tensor operations: `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `batch_norm2d`, `layer_norm`, `log_softmax`, `cross_entropy_loss`.
+   - Pure functional tensor operations: `linear`, `conv2d`, `relu`, `leaky_relu`, `silu`, `gelu`, `max_pool2d`, `flatten`, `batch_norm2d`, `layer_norm`, `log_softmax`, `cross_entropy_loss`.
    - Enforces explicit shape, dtype, and rank validation before executing PyTorch tensor kernels.
    - Serves as the future integration boundary for UVM's custom autograd engine.
 
 3. **`uvm/layers/` — Stateful Neural Network Building Blocks (`UVM Core v0.1`, `UVM Core v0.2`)**
-   - `init.py`: Parameter initialization algorithms (`kaiming_uniform_`, `kaiming_normal_`, `xavier_uniform_`, `xavier_normal_`, `zeros_`, `ones_`, `uniform_`).
+   - `init.py`: Parameter initialization algorithms (`calculate_fan_in_and_fan_out`, `kaiming_uniform_`, `kaiming_normal_`, `xavier_uniform_`, `xavier_normal_`, `zeros_`, `ones_`, `uniform_`, `normal_`).
    - `linear.py`: `Linear(in_features, out_features, bias=True)`.
    - `conv.py`: `Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1, bias=True)`.
-   - `activations.py`: `ReLU`, plus `LeakyReLU`, `GELU`, `Sigmoid`, `SiLU` as milestones require.
-   - `pooling.py`: `MaxPool2d`, `AdaptiveAvgPool2d`, `Flatten`.
+   - `activations.py`: `ReLU`, `LeakyReLU`, `SiLU`, `GELU`, and `build_activation`.
+   - `pooling.py` & `shape.py`: `MaxPool2d`, `Flatten`.
    - `normalization.py`: `BatchNorm2d`, `LayerNorm` (**UVM Core v0.2**).
-   - `blocks.py`: `ResidualBlock`, multi-scale fusion blocks (**UVM Core v0.2** / **UVM Backbone v0.1**).
-   - `containers.py`: `Sequential`, `ModuleList`, `ModuleDict`.
+   - `blocks.py`: `ResidualBlock` with identity/projection shortcuts (**UVM Core v0.2**).
+   - `containers.py`: `Sequential`.
 
 4. **`uvm/architectures/` — Custom UVM Backbones & Models (`UVM Core v0.1`, `UVM Backbone v0.1`, `UVM Multimodal v0.1`)**
    - **UVM Core v0.1:** `UVMMnistCNN` — compact, deterministic custom CNN baseline for MNIST validation.
@@ -149,11 +149,13 @@ flowchart TD
    - Deterministic stratified/random train/val/test splitting, preprocessing pipelines, geometry-consistent augmentations (updating boxes/masks/keypoints together), and batch loaders.
 
 8. **`uvm/training/` — Optimization, Loops, Callbacks & Checkpointing (`UVM Core v0.1`, `UVM Core v0.2`, `UVM Trainer v0.1`)**
-   - `optimizers.py`: Custom `Optimizer` base class, `SGD` (with momentum, weight decay), `Adam` (with bias-corrected $\hat{m}_t, \hat{v}_t$, weight decay, numerical $\epsilon$).
-   - `schedulers.py` (**UVM Core v0.2**): `StepLR`, `CosineAnnealingLR`, `LinearWarmupLR`.
-   - `clipping.py` (**UVM Core v0.2**): `clip_grad_norm_`, `clip_grad_value_`.
-   - `trainer.py`: Explicit training & validation loop with finite-value guards, callback hooks, and `TrainingHistory`.
-   - `checkpoint.py`: Safe atomic checkpoint saving/loading preserving model weights, optimizer state, epoch, RNG/seed info, and config.
+   - `optimizers.py`: Custom `Optimizer` base class (`get_lr`/`set_lr`), `SGD` (with momentum, weight decay), `Adam` (with bias-corrected $\hat{m}_t, \hat{v}_t$, weight decay, numerical $\epsilon$).
+   - `schedulers.py` (**UVM Core v0.2**): `LRScheduler`, `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`.
+   - `clipping.py` (**UVM Core v0.2**): `clip_grad_norm_` (`GradNormStats`), `clip_grad_value_` (`GradValueStats`).
+   - `history.py` (**UVM Core v0.2**): `EpochMetrics`, `TrainingHistory` with structured JSON persistence.
+   - `callbacks.py` (**UVM Core v0.2**): `Callback`, `CallbackList`, `EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`.
+   - `trainer.py`: Explicit training & validation loop with finite-value guards, gradient clipping hooks, scheduler stepping (`epoch` or `batch`), callback lifecycle hooks, and `TrainingHistory`.
+   - `checkpoint.py`: Backward-compatible (`v1` & `v2`) atomic checkpoint saving/loading preserving model weights, optimizer state, scheduler state, history, RNG state, reproducibility metadata, and config hashes.
 
 9. **`uvm/evaluation/` — Scientific Validation & Metrics (`UVM Core v0.1` -> `UVM Trainer v0.1`)**
    - Held-out evaluation runner (never uses training accuracy alone).

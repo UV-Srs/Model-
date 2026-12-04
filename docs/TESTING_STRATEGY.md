@@ -1,6 +1,6 @@
 # UVM — Testing & Scientific Validation Strategy
 
-**Document Status:** UVM Foundation (Proposed for Review)
+**Document Status:** Updated for `UVM Core v0.2` (`uvm/core2`)
 
 ---
 
@@ -88,6 +88,14 @@ To pass **UVM Core v0.1** acceptance criteria, the test suite must verify:
 9. **Device Execution Tests:**
    - 100% pass rate on CPU (`cpu`).
    - Parameterized CUDA execution tests (`cuda`) pass when compatible CUDA hardware is available and skip transparently with `"CUDA device unavailable"` otherwise.
+
+### 4.1 UVM Core v0.2 Specific Verification Plan
+To pass **UVM Core v0.2** acceptance criteria, the test suite verifies:
+1. **`BatchNorm2d` & `LayerNorm`:** Analytical mean/variance agreement, `train()` vs. `eval()` running statistics updates and freezing, affine vs. non-affine modes, CMA momentum, multi-shape broadcasting, `float64` finite-difference gradchecks, and CPU/CUDA parity.
+2. **`ResidualBlock` & Activations (`LeakyReLU`, `SiLU`, `GELU`):** Identity vs. strided/channel projection shortcuts, `BatchNorm2d` and `LayerNorm` integration, multi-block backward propagation, `UVMShapeError` validation, and `float64` finite-difference gradchecks.
+3. **LR Schedulers (`StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`):** Closed-form LR schedules, boundary clamping, invalid config rejection (`UVMConfigError`), state serialization, and mid-training resume equivalence.
+4. **Gradient Clipping (`clip_grad_norm_`, `clip_grad_value_`):** Hand-computed $L_1$/$L_2$/$L_\infty$ norm and elementwise clamping statistics, missing/zero gradient handling, non-finite fail-loud protection (`UVMNumericalError`), and CUDA execution.
+5. **`TrainingHistory`, Callbacks & Reproducibility:** Schema consistency checks, JSON persistence, deterministic hook ordering, exception propagation, `EarlyStopping` + `ModelCheckpoint` + `LearningRateMonitor` + `ProgressLogger`, `weights_only=True` RNG state round-trip, and mid-run checkpoint resume equivalence across `v1`/`v2` formats.
 
 ---
 
