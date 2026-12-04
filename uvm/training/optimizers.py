@@ -26,11 +26,17 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, Self
 
 import torch
 
-from uvm.core.exceptions import UVMCheckpointError, UVMConfigError, UVMNumericalError
+from uvm.core.device import devices_match, normalize_device, resolve_device
+from uvm.core.exceptions import (
+    UVMCheckpointError,
+    UVMConfigError,
+    UVMDeviceError,
+    UVMNumericalError,
+)
 from uvm.core.parameter import UVMParameter
 
 
@@ -75,6 +81,21 @@ class Optimizer:
         """Clear gradients for all parameters managed by this optimizer."""
         for param in self.params:
             param.zero_grad(set_to_none=set_to_none)
+
+    def to(self, device: str | torch.device | None = None) -> Self:
+        """Move all optimizer state tensors to ``device`` safely."""
+        target = resolve_device(device)
+        for idx, param_state in self.state.items():
+            for key, val in list(param_state.items()):
+                if isinstance(val, torch.Tensor) and normalize_device(val.device) != target:
+                    try:
+                        param_state[key] = val.detach().to(device=target).clone()
+                    except torch.cuda.OutOfMemoryError as exc:
+                        raise UVMDeviceError(
+                            f"CUDA out of memory moving optimizer state {key!r} (param {idx}) "
+                            f"to {target}: {exc}"
+                        ) from exc
+        return self
 
     def step(self) -> None:
         """Apply one optimization update step across all parameters."""
@@ -181,6 +202,11 @@ class SGD(Optimizer):
                 if not param.requires_grad or param.grad is None:
                     continue
                 grad = param.grad
+                if not devices_match(grad.device, param.device):
+                    raise UVMDeviceError(
+                        f"Device mismatch in SGD at param {idx}: parameter is on {param.device}, "
+                        f"grad is on {grad.device}."
+                    )
                 if not torch.all(torch.isfinite(grad)):
                     raise UVMNumericalError(
                         f"Non-finite gradient detected in SGD at parameter index {idx}."
@@ -197,6 +223,12 @@ class SGD(Optimizer):
                         buf = update.detach().clone()
                         param_state["momentum_buffer"] = buf
                     else:
+                        if not devices_match(buf.device, param.device):
+                            raise UVMDeviceError(
+                                f"Device mismatch in SGD momentum_buffer at param {idx}: "
+                                f"buffer is on {buf.device}, param is on {param.device}. "
+                                "Call optimizer.to(device) after moving the model."
+                            )
                         buf.mul_(self.momentum).add_(update, alpha=1.0 - self.dampening)
 
                     update = update + self.momentum * buf if self.nesterov else buf
@@ -249,6 +281,11 @@ class Adam(Optimizer):
                 if not param.requires_grad or param.grad is None:
                     continue
                 grad = param.grad
+                if not devices_match(grad.device, param.device):
+                    raise UVMDeviceError(
+                        f"Device mismatch in Adam at param {idx}: parameter is on {param.device}, "
+                        f"grad is on {grad.device}."
+                    )
                 if not torch.all(torch.isfinite(grad)):
                     raise UVMNumericalError(
                         f"Non-finite gradient detected in Adam at parameter index {idx}."
@@ -268,6 +305,14 @@ class Adam(Optimizer):
                 param_state["step"] = step_num
                 exp_avg: torch.Tensor = param_state["exp_avg"]
                 exp_avg_sq: torch.Tensor = param_state["exp_avg_sq"]
+                if not devices_match(exp_avg.device, param.device) or not devices_match(
+                    exp_avg_sq.device, param.device
+                ):
+                    raise UVMDeviceError(
+                        f"Device mismatch in Adam state at param {idx}: "
+                        f"exp_avg={exp_avg.device}, exp_avg_sq={exp_avg_sq.device}, "
+                        f"param={param.device}. Call optimizer.to(device) after moving the model."
+                    )
 
                 exp_avg.mul_(beta1).add_(g, alpha=1.0 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(g, g, value=1.0 - beta2)

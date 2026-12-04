@@ -13,15 +13,19 @@ This document describes **only implemented modules** present in `v0.1.0`. Every 
 - **Known Limitations:** None.
 
 ### `uvm/core/device.py`
-- **Purpose:** Centralized CPU and CUDA device resolution and tensor device validation.
+- **Purpose:** Centralized CPU/CUDA device resolution, CUDA memory telemetry, model/tensor consistency checks, and OOM-safe device transfers.
 - **Public Interfaces:**
   - `is_cuda_available() -> bool`
-  - `resolve_device(device: str | torch.device | None = None) -> torch.device`
-  - `get_device_info(device: str | torch.device | None = None) -> dict[str, Any]`
-  - `ensure_same_device(*tensors: torch.Tensor) -> torch.device`
-- **Inputs/Outputs & Behavior:** `None` or `"auto"` selects CUDA if available else CPU; explicit `"cuda[:idx]"` validates hardware availability and device index bounds.
-- **Error Conditions:** Raises `UVMDeviceError` on empty/malformed device strings, unavailable CUDA, out-of-range CUDA index, unsupported device types (e.g., MPS not yet supported), or cross-tensor device mismatches.
-- **Dependencies:** `torch`, `uvm.core.exceptions`.
+  - `normalize_device(device) -> torch.device`, `devices_match(lhs, rhs) -> bool`
+  - `resolve_device(device=None, *, allow_cpu_fallback=False) -> torch.device`
+  - `get_device_info(device=None) -> dict[str, Any]`
+  - `get_cuda_memory_stats(device=None) -> dict[str, int]`, `reset_cuda_peak_memory_stats(device=None)`, `empty_cuda_cache()`
+  - `ensure_same_device(*tensors) -> torch.device`
+  - `get_module_device(module)`, `ensure_module_device(module, expected_device=None)`, `ensure_model_and_tensors_on_same_device(module, *tensors)`
+  - `move_to_device(obj, device=None, *, non_blocking=False)`
+- **Inputs/Outputs & Behavior:** `None` or `"auto"` selects CUDA if available else CPU; explicit `"cuda[:idx]"` raises `UVMDeviceError` when unavailable unless `allow_cpu_fallback=True`.
+- **Error Conditions:** Raises `UVMDeviceError` on empty/malformed device strings, unavailable CUDA, out-of-range CUDA index, unsupported device types (e.g., MPS not yet supported), mixed-device models, cross-tensor/module mismatches, or CUDA OOM failures.
+- **Dependencies:** `platform`, `torch`, `uvm.core.exceptions`.
 - **Known Limitations:** Only `"cpu"` and `"cuda"` device types are supported; MPS/XPU are rejected explicitly.
 
 ### `uvm/core/parameter.py`
@@ -29,8 +33,8 @@ This document describes **only implemented modules** present in `v0.1.0`. Every 
 - **Public Interface (`UVMParameter`):**
   - `__init__(data: torch.Tensor, requires_grad: bool = True)`
   - Properties: `.data` (getter/setter), `.grad` (getter/setter), `.requires_grad` (getter/setter), `.shape`, `.dtype`, `.device`
-  - Methods: `numel() -> int`, `zero_grad(set_to_none: bool = True) -> None`, `to(device=None, dtype=None) -> UVMParameter`
-- **Behavior:** Wraps a leaf `torch.Tensor` (detaching if non-leaf) and tracks gradients via `torch.autograd`. `.to(...)` clears stale `.grad` and creates a new leaf tensor on the target device/dtype.
+  - Methods: `numel() -> int`, `zero_grad(set_to_none: bool = True) -> None`, `to(device=None, dtype=None, non_blocking=False) -> UVMParameter`
+- **Behavior:** Wraps a leaf `torch.Tensor` (detaching if non-leaf) and tracks gradients via `torch.autograd`. `.to(...)` returns `self` unchanged on no-op target device/dtype and wraps CUDA OOM failures in `UVMDeviceError`.
 - **Error Conditions:** Raises `UVMConfigError` for non-tensor inputs or non-floating dtypes when `requires_grad=True`.
 - **Known Limitations:** Relies on `torch.Tensor.grad` / PyTorch autograd in `v0.1.0`.
 

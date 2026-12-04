@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import torch
 
-from uvm.core.device import resolve_device
-from uvm.core.exceptions import UVMConfigError
+from uvm.core.device import normalize_device, resolve_device
+from uvm.core.exceptions import UVMConfigError, UVMDeviceError
 
 
 class UVMParameter:
@@ -136,15 +136,35 @@ class UVMParameter:
         self,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        non_blocking: bool = False,
     ) -> UVMParameter:
-        """Move and/or cast the parameter as a leaf tensor, clearing stale gradients."""
-        target_device = resolve_device(device) if device is not None else self._data.device
+        """Move and/or cast the parameter as a leaf tensor, preserving no-ops."""
+        target_device = (
+            resolve_device(device) if device is not None else normalize_device(self._data.device)
+        )
         target_dtype = dtype if dtype is not None else self._data.dtype
         if self._data.requires_grad and not target_dtype.is_floating_point:
             raise UVMConfigError(
                 f"Cannot cast trainable parameter to non-floating dtype {target_dtype}."
             )
-        moved = self._data.detach().to(device=target_device, dtype=target_dtype)
+        current_device = normalize_device(self._data.device)
+        if target_device == current_device and target_dtype == self._data.dtype:
+            return self
+        try:
+            moved = self._data.detach().to(
+                device=target_device,
+                dtype=target_dtype,
+                non_blocking=non_blocking,
+            )
+        except torch.cuda.OutOfMemoryError as exc:
+            raise UVMDeviceError(
+                f"CUDA out of memory moving parameter {tuple(self._data.shape)} to "
+                f"{target_device}: {exc}"
+            ) from exc
+        except RuntimeError as exc:
+            raise UVMDeviceError(
+                f"Failed to move parameter {tuple(self._data.shape)} to {target_device}: {exc}"
+            ) from exc
         moved.requires_grad_(self._data.requires_grad)
         self._data = moved
         return self

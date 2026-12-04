@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import torch
 
-from uvm.core.device import resolve_device
+from uvm.core.device import ensure_module_device, move_to_device, resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMDataValidationError
 from uvm.core.module import UVMModule
 from uvm.core.validation import assert_finite
@@ -62,7 +62,7 @@ def train_one_epoch(
     Raises:
         UVMDataValidationError: If ``dataloader`` yields zero samples.
     """
-    target_device = resolve_device(device)
+    target_device = ensure_module_device(model, device)
     model.train(True)
 
     total_loss = 0.0
@@ -70,8 +70,8 @@ def train_one_epoch(
     total_samples = 0
 
     for inputs, targets in dataloader:
-        inputs = inputs.to(device=target_device)
-        targets = targets.to(device=target_device)
+        inputs = move_to_device(inputs, target_device)
+        targets = move_to_device(targets, target_device)
         batch_size = int(targets.shape[0])
         if batch_size == 0:
             continue
@@ -110,7 +110,7 @@ class Trainer:
         self.device = resolve_device(device)
         self.model = model.to(self.device)
         self.criterion = criterion
-        self.optimizer = optimizer
+        self.optimizer = optimizer.to(self.device)
 
     def fit(
         self,

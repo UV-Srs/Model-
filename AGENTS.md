@@ -103,6 +103,9 @@ All checks run inside `.venv` (`Python 3.11.9`, `torch 2.15.0+cpu`, `numpy 2.2.6
 - [docs/DECISION_LOG.md](docs/DECISION_LOG.md) — Architectural Decision Records (ADRs).
 - [docs/ENGINE_EVOLUTION_ROADMAP.md](docs/ENGINE_EVOLUTION_ROADMAP.md) — Long-term roadmap for UVM's 8 independent internal engines.
 - [docs/CORE_V0_1_VALIDATION_PLAN.md](docs/CORE_V0_1_VALIDATION_PLAN.md) — Outstanding validation plan for real MNIST and physical CUDA hardware.
+- [docs/UVM_GPU_FOUNDATION.md](docs/UVM_GPU_FOUNDATION.md) — GPU device infrastructure, observed host hardware, and multi-project isolation model.
+- [docs/UVM_GPU_VALIDATION.md](docs/UVM_GPU_VALIDATION.md) — Automated CUDA & CPU/CUDA numerical consistency test matrix.
+- [docs/UVM_GPU_TRAINING_GUIDE.md](docs/UVM_GPU_TRAINING_GUIDE.md) — Exact setup and execution commands for Google Colab GPU and Windows NVIDIA hosts.
 - [docs/ENGINEERING_STANDARDS.md](docs/ENGINEERING_STANDARDS.md) — Permanent coding, typing, docstring, and change-management rules.
 - [docs/TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md) — Test categories, scientific validation rules, and marker policy.
 - [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) — Full 10-milestone roadmap and acceptance criteria.

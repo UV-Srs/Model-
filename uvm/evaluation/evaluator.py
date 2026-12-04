@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 import torch
 
-from uvm.core.device import resolve_device
+from uvm.core.device import ensure_module_device, move_to_device
 from uvm.core.exceptions import UVMDataValidationError
 from uvm.core.module import UVMModule
 from uvm.core.validation import assert_finite
@@ -60,7 +60,7 @@ def evaluate_classifier(
     Raises:
         UVMDataValidationError: If ``dataloader`` yields zero samples.
     """
-    target_device = resolve_device(device)
+    target_device = ensure_module_device(model, device)
     was_training = model.training
     model.eval()
 
@@ -73,8 +73,8 @@ def evaluate_classifier(
     try:
         with torch.no_grad():
             for inputs, targets in dataloader:
-                inputs = inputs.to(device=target_device)
-                targets = targets.to(device=target_device)
+                inputs = move_to_device(inputs, target_device)
+                targets = move_to_device(targets, target_device)
                 batch_size = int(targets.shape[0])
                 if batch_size == 0:
                     continue

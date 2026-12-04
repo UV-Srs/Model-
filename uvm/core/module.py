@@ -30,8 +30,8 @@ from typing import Any, Self
 
 import torch
 
-from uvm.core.device import resolve_device
-from uvm.core.exceptions import UVMCheckpointError, UVMConfigError
+from uvm.core.device import normalize_device, resolve_device
+from uvm.core.exceptions import UVMCheckpointError, UVMConfigError, UVMDeviceError
 from uvm.core.parameter import UVMParameter
 
 
@@ -242,22 +242,34 @@ class UVMModule:
         self,
         device: str | torch.device | None = None,
         dtype: torch.dtype | None = None,
+        non_blocking: bool = False,
     ) -> Self:
         """Move all parameters and buffers to ``device`` and optionally cast ``dtype``."""
         resolved = resolve_device(device) if device is not None else None
         for _, module in self.named_modules():
             for param in module._parameters.values():
                 if param is not None:
-                    param.to(device=resolved, dtype=dtype)
+                    param.to(device=resolved, dtype=dtype, non_blocking=non_blocking)
             for buf_name, buf in list(module._buffers.items()):
                 if buf is not None:
-                    target_device = resolved if resolved is not None else buf.device
+                    target_device = (
+                        resolved if resolved is not None else normalize_device(buf.device)
+                    )
                     use_cast = dtype is not None and buf.is_floating_point()
                     target_dtype = dtype if use_cast else buf.dtype
-                    module._buffers[buf_name] = buf.detach().to(
-                        device=target_device,
-                        dtype=target_dtype,
-                    )
+                    if target_device == normalize_device(buf.device) and target_dtype == buf.dtype:
+                        continue
+                    try:
+                        module._buffers[buf_name] = buf.detach().to(
+                            device=target_device,
+                            dtype=target_dtype,
+                            non_blocking=non_blocking,
+                        )
+                    except torch.cuda.OutOfMemoryError as exc:
+                        raise UVMDeviceError(
+                            f"CUDA out of memory moving buffer {buf_name!r} to "
+                            f"{target_device}: {exc}"
+                        ) from exc
         return self
 
     def state_dict(self) -> dict[str, torch.Tensor]:
