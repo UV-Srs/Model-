@@ -360,26 +360,48 @@ def test_cross_device_rng_restoration_contracts(
     cpu_rng = get_rng_state()
     expected_draw = float(torch.randn(1).item())
 
-    # 1. CPU checkpoint -> CPU (restore_rng=True)
-    cpu_ckpt = tmp_path / "cpu.pt"
+    # 1. Host checkpoint -> host (restore_rng=True): CUDA flag reflects host RNG snapshot
+    host_ckpt = tmp_path / "host.pt"
     save_checkpoint(
-        cpu_ckpt,
+        host_ckpt,
         model,
-        model_id="cpu_rng",
+        model_id="host_rng",
         task="cls",
         architecture_name="Linear",
         architecture_config={"in": 4, "out": 2},
         optimizer=opt,
         rng_state=cpu_rng,
     )
-    loaded_cpu = load_checkpoint(cpu_ckpt, Linear(4, 2), restore_rng=True)
-    assert loaded_cpu["rng_restore_status"] == {
+    loaded_host = load_checkpoint(host_ckpt, Linear(4, 2), restore_rng=True)
+    assert loaded_host["rng_restore_status"] == {
+        "python": True,
+        "numpy": True,
+        "torch_cpu": True,
+        "torch_cuda": bool(cpu_rng["torch_cuda_rng_state_all"]),
+    }
+    assert float(torch.randn(1).item()) == pytest.approx(expected_draw)
+
+    # 1b. Pure CPU-only snapshot (torch_cuda_rng_state_all=[]) -> torch_cuda=False
+    cpu_only_rng = dict(cpu_rng)
+    cpu_only_rng["torch_cuda_rng_state_all"] = []
+    cpu_ckpt = tmp_path / "cpu_only.pt"
+    save_checkpoint(
+        cpu_ckpt,
+        model,
+        model_id="cpu_only_rng",
+        task="cls",
+        architecture_name="Linear",
+        architecture_config={"in": 4, "out": 2},
+        optimizer=opt,
+        rng_state=cpu_only_rng,
+    )
+    loaded_cpu_only = load_checkpoint(cpu_ckpt, Linear(4, 2), restore_rng=True)
+    assert loaded_cpu_only["rng_restore_status"] == {
         "python": True,
         "numpy": True,
         "torch_cpu": True,
         "torch_cuda": False,
     }
-    assert float(torch.randn(1).item()) == pytest.approx(expected_draw)
 
     # 2. CUDA checkpoint payload loaded onto CPU-only host
     monkeypatch.setattr("uvm.core.reproducibility.is_cuda_available", lambda: False)

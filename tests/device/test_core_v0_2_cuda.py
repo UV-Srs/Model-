@@ -188,10 +188,12 @@ def test_cuda_grad_clipping_trainer_scheduler_and_checkpoint_reload(tmp_path: Pa
         cpu_logits = cpu_reloaded(probe.cpu())
     assert torch.allclose(logits_before.cpu(), cpu_logits, atol=1e-5, rtol=1e-5)
 
-    # B. CPU checkpoint -> CUDA load (both restore_rng=False and restore_rng=True)
+    # B. Pure CPU checkpoint -> CUDA load (both restore_rng=False and restore_rng=True)
     cpu_net = _CudaResidualNet(use_layernorm=False).to("cpu")
     cpu_opt = Adam(cpu_net.parameters(), lr=0.02)
     set_seed(77)
+    cpu_only_rng = dict(get_rng_state())
+    cpu_only_rng["torch_cuda_rng_state_all"] = []
     cpu_ckpt = tmp_path / "cpu_to_cuda.pt"
     save_checkpoint(
         cpu_ckpt,
@@ -201,7 +203,7 @@ def test_cuda_grad_clipping_trainer_scheduler_and_checkpoint_reload(tmp_path: Pa
         architecture_name="CudaResidualNet",
         architecture_config={"use_layernorm": False},
         optimizer=cpu_opt,
-        rng_state=get_rng_state(),
+        rng_state=cpu_only_rng,
     )
     cuda_from_cpu = _CudaResidualNet(use_layernorm=False)
     cuda_opt = Adam(cuda_from_cpu.parameters(), lr=0.1)
@@ -213,5 +215,10 @@ def test_cuda_grad_clipping_trainer_scheduler_and_checkpoint_reload(tmp_path: Pa
         device="cuda",
         restore_rng=True,
     )
-    assert loaded_from_cpu["rng_restore_status"]["torch_cpu"] is True
+    assert loaded_from_cpu["rng_restore_status"] == {
+        "python": True,
+        "numpy": True,
+        "torch_cpu": True,
+        "torch_cuda": False,
+    }
     assert cuda_opt.get_lr() == pytest.approx(0.02)
