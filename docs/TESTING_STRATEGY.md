@@ -1,6 +1,6 @@
 # UVM — Testing & Scientific Validation Strategy
 
-**Document Status:** Updated for `UVM Core v0.2` (`uvm/core2`)
+**Document Status:** Updated for `UVM Core v0.2` (`v0.2.0` Validated on `main` at `f505324`)
 
 ---
 

@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** **UVM Core v0.1** (`v0.1.0`) and **UVM GPU Foundation** are merged on `main`. **UVM Core v0.2** is implemented on branch `uvm/core2` (validated locally on CPU and on Google Colab Tesla T4 at `1f70ed5`; pre-merge stabilization fixes on `uvm/core2` await final CUDA re-check and owner review). **UVM Foundation** is approved and closed.
+> **Current Status:** **UVM Core v0.2** (`v0.2.0`, verified `main` commit `f505324`), **UVM GPU Foundation**, and **UVM Core v0.1** (`v0.1.0`) are merged and validated on `main` across local CPU (`78 passed, 24 CUDA skipped`) and physical Google Colab NVIDIA Tesla T4 (`102 passed`, `24 CUDA passed`, `ruff` & `mypy` clean, `max_abs_diff=0.00e+00`). Ready for `v0.2.0` release tagging; **UVM Backbone v0.1** remains `Not Started` pending owner approval. **UVM Foundation** is approved and closed.
 
 ---
 
@@ -22,7 +22,7 @@ Milestone names describe development goals; released software uses semantic vers
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
 | 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Implemented on uvm/core2 (Tesla T4 Verified @ 1f70ed5; Stabilization Recheck)` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Validated on main (v0.2.0 Release Ready)` |
 | 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
 | 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
 | 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
@@ -33,7 +33,7 @@ Milestone names describe development goals; released software uses semantic vers
 
 ---
 
-## Quickstart (`UVM Core v0.1` — `v0.1.0`)
+## Quickstart (`UVM Core v0.2` — `v0.2.0`)
 
 ```powershell
 # Activate the isolated Python 3.11 environment

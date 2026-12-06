@@ -1,7 +1,7 @@
 # UVM Core v0.2 — Component & Training Stability Guide
 
-**Milestone:** `UVM Core v0.2` (`v0.2.0-dev` on branch `uvm/core2`)  
-**Status:** CPU Validated & Physical Google Colab Tesla T4 Validated at `1f70ed5` (`98 passed`, `24 CUDA passed`); Pre-Merge Stabilization Applied (Final CUDA Recheck Pending)  
+**Milestone:** `UVM Core v0.2` (`v0.2.0`, Verified `main` Commit: `f505324ece3126bbf39e05f06c37e63949219c66`)  
+**Status:** CPU & Physical NVIDIA Tesla T4 Validated on `main` (`78 passed, 24 skipped` locally on `Python 3.11.9` / `torch 2.15.0+cpu`; `102 passed`, `24 CUDA passed`, `ruff` & `mypy` clean across 44 files, and `max_abs_diff=0.00e+00` reload on Colab Tesla T4; synthetic benchmark validates framework mechanics rather than real-world generalization)  
 
 ---
 
@@ -72,9 +72,9 @@ Run the end-to-end Core v0.2 script locally on CPU:
 .\.venv\Scripts\python.exe examples/train_core_v0_2.py --device cpu --epochs 6
 ```
 
-Run physical GPU validation on Google Colab (Tesla T4), preserving Colab's preinstalled CUDA PyTorch build after checking dev dependencies:
+Run physical GPU validation on Google Colab (Tesla T4) on merged `main`, preserving Colab's preinstalled CUDA PyTorch build after checking dev dependencies:
 ```bash
-git fetch origin && git checkout uvm/core2 && git pull --ff-only origin uvm/core2
+git fetch origin && git checkout main && git pull --ff-only origin main
 pip install -e . --no-deps  # after confirming pytest, ruff, mypy are installed
 pytest -m cuda -v
 pytest -v
