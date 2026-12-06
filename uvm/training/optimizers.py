@@ -82,6 +82,19 @@ class Optimizer:
         for param in self.params:
             param.zero_grad(set_to_none=set_to_none)
 
+    def get_lr(self) -> float:
+        """Return the current scalar learning rate of this optimizer."""
+        if hasattr(self, "lr"):
+            return float(self.lr)
+        return float(self.defaults["lr"])
+
+    def set_lr(self, lr: float) -> None:
+        """Set the scalar learning rate after validating it is finite and >= 0."""
+        lr_val = _validate_non_negative_float(lr, "lr")
+        self.defaults["lr"] = lr_val
+        if hasattr(self, "lr"):
+            self.lr = lr_val
+
     def to(self, device: str | torch.device | None = None) -> Self:
         """Move all optimizer state tensors to ``device`` safely."""
         target = resolve_device(device)
@@ -136,6 +149,20 @@ class Optimizer:
         if not isinstance(raw_state, Mapping):
             raise UVMCheckpointError("Optimizer state_dict missing valid 'state' mapping.")
 
+        restored_lr: float | None = None
+        if "defaults" in state_dict and state_dict.get("defaults") is not None:
+            raw_defaults = state_dict.get("defaults")
+            if not isinstance(raw_defaults, Mapping):
+                raise UVMCheckpointError("Optimizer state_dict 'defaults' must be a Mapping.")
+            if "lr" in raw_defaults:
+                raw_lr = raw_defaults["lr"]
+                try:
+                    restored_lr = _validate_non_negative_float(raw_lr, "defaults['lr']")
+                except UVMConfigError as exc:
+                    raise UVMCheckpointError(
+                        f"Invalid optimizer learning rate in state_dict defaults: {raw_lr!r}."
+                    ) from exc
+
         restored: dict[int, dict[str, Any]] = {}
         for raw_idx, entry in raw_state.items():
             idx = int(raw_idx)
@@ -157,6 +184,8 @@ class Optimizer:
                 else:
                     restored_entry[key] = val
             restored[idx] = restored_entry
+        if restored_lr is not None:
+            self.set_lr(restored_lr)
         self.state = restored
 
 

@@ -1,6 +1,6 @@
-# UVM — Module Reference (`UVM Core v0.1` — `v0.1.0`)
+# UVM — Module Reference (`UVM Core v0.2` — `uvm/core2`)
 
-This document describes **only implemented modules** present in `v0.1.0`. Every signature, tensor shape, dependency, error condition, and limitation reflects the actual code in `uvm/`.
+This document describes **only implemented modules** present in `UVM Core v0.2`. All neural engine operations execute on PyTorch tensors and `torch.autograd` (no custom UVM tensor engine or custom autograd engine exists yet).
 
 ---
 
@@ -50,11 +50,15 @@ This document describes **only implemented modules** present in `v0.1.0`. Every 
 - **Known Limitations:** `load_state_dict` buffer matching uses object identity (`v is buf`) against `named_buffers()`, which assumes distinct buffer objects across submodules.
 
 ### `uvm/core/reproducibility.py` & `uvm/core/identity.py`
-- **Purpose:** Deterministic RNG seeding and collision-free model identifiers.
+- **Purpose:** Deterministic RNG seeding, RNG snapshot/restore, isolated generators, epoch shuffling, experiment metadata capture, and collision-free model identifiers.
 - **Public Interfaces:**
-  - `set_seed(seed: int, deterministic: bool = False) -> int` (seeds `random`, `numpy`, `torch`, CUDA RNGs, and toggles `torch.use_deterministic_algorithms`).
+  - `set_seed(seed: int, deterministic: bool | None = None) -> int`
+  - `get_rng_state() -> dict[str, Any]` (`weights_only=True` compatible `ByteTensor` + primitive lists)
+  - `set_rng_state(state, *, allow_partial_cuda_restore: bool = False) -> dict[str, bool]` (raises `UVMDeviceError` on CUDA RNG mismatch unless `allow_partial_cuda_restore=True`)
+  - `create_generator(seed, device=None) -> torch.Generator`, `deterministic_shuffle_indices(num_samples, *, seed=None, epoch=0, ...)`
+  - `normalize_experiment_config(config)`, `compute_experiment_config_hash(config)`, `capture_reproducibility_metadata(...)`, `REPRODUCIBILITY_LIMITATIONS`
   - `generate_model_id(task: str, architecture: str) -> str` -> `uvm_<task>_<arch>_<YYYYMMDD_HHMMSS>_<8hex>`.
-- **Error Conditions:** Raises `UVMConfigError` for negative/boolean seeds or empty/non-alphanumeric slugs.
+- **Error Conditions:** Raises `UVMConfigError` for invalid seeds, non-JSON configs, or malformed RNG state; raises `UVMDeviceError` when CUDA RNG state cannot be restored and partial restore is disallowed.
 
 ---
 
@@ -67,6 +71,11 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 | `linear` | `(x: (..., in), weight: (out, in), bias: (out,) \| None) -> (..., out)` | $y = x W^\top + b$ via `torch.matmul` | `UVMConfigError`, `UVMShapeError`, `UVMDeviceError` |
 | `conv2d` | `(x: (N, C_in, H, W), weight: (C_out, C_in/g, kH, kW), bias, stride, padding, dilation, groups) -> (N, C_out, H_out, W_out)` | Explicit zero-padding + `Tensor.unfold` `im2col` + grouped `torch.matmul` | `UVMConfigError`, `UVMShapeError`, `UVMDeviceError` |
 | `relu` | `(x: (*)) -> (*)` | $\max(0, x)$ via `torch.clamp_min(x, 0)` | `UVMConfigError` |
+| `leaky_relu` | `(x: (*), negative_slope=0.01) -> (*)` | $\max(0, x) + s \min(0, x)$ | `UVMConfigError` |
+| `silu` | `(x: (*)) -> (*)` | $x \cdot \sigma(x)$ | `UVMConfigError` |
+| `gelu` | `(x: (*)) -> (*)` | $0.5 x (1 + \text{erf}(x / \sqrt{2}))$ | `UVMConfigError` |
+| `batch_norm2d` | `(x: (N, C, H, W), running_mean, running_var, weight, bias, training, momentum, eps) -> (N, C, H, W)` | Channel-wise `(N, H, W)` normalization (Bessel running var update in train) | `UVMConfigError`, `UVMShapeError`, `UVMDeviceError` |
+| `layer_norm` | `(x: (*, *norm_shape), normalized_shape, weight, bias, eps) -> (*, *norm_shape)` | Normalization across trailing axes | `UVMConfigError`, `UVMShapeError`, `UVMDeviceError` |
 | `max_pool2d` | `(x: (N, C, H, W), kernel_size, stride=None, padding=0) -> (N, C, H_out, W_out)` | Explicit $-\infty$ padding (`p <= k // 2`) + `Tensor.unfold` + `.max(dim=-1)` | `UVMConfigError`, `UVMShapeError` |
 | `flatten` | `(x: (*), start_dim=1, end_dim=-1) -> (*)` | Contiguous dimension flattening (`ndim >= 1`) | `UVMConfigError`, `UVMShapeError` |
 | `log_softmax` | `(logits: (*), dim=-1) -> (*)` | Log-sum-exp stabilized $(z_i - m) - \log \sum_k \exp(z_k - m)$ | `UVMConfigError`, `UVMShapeError`, `UVMNumericalError` |
@@ -84,14 +93,17 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 - **`uvm/layers/init.py`:** `calculate_fan_in_and_fan_out`, `zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_uniform_`, `xavier_normal_`, `kaiming_uniform_`, `kaiming_normal_` (all execute under `torch.no_grad()` on `UVMParameter` or `torch.Tensor`).
 - **`Linear(in_features, out_features, bias=True, device=None, dtype=None)`:** Kaiming uniform weight + uniform fan-in bias.
 - **`Conv2d(in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1, bias=True, device=None, dtype=None)`:** Weight shape `(out_channels, in_channels // groups, kH, kW)`; Kaiming uniform weight + uniform fan-in bias.
-- **`ReLU()`:** Stateless `UVMModule` wrapping `uvm.ops.relu`.
+- **`ReLU()`, `LeakyReLU(negative_slope=0.01)`, `SiLU()`, `GELU()` & `build_activation` (`uvm/layers/activations.py`):** Stateless activation `UVMModule`s wrapping `uvm.ops.activations`.
+- **`BatchNorm2d(num_features, eps=1e-5, momentum=0.1, affine=True, track_running_stats=True, ...)` & `LayerNorm(normalized_shape, eps=1e-5, elementwise_affine=True, bias=True, ...)` (`uvm/layers/normalization.py`):** Normalization modules built on `UVMModule` and `UVMParameter`.
+- **`ResidualBlock(in_channels, out_channels, stride=1, ...)` (`uvm/layers/blocks.py`):** Two-conv residual block supporting identity and projection shortcuts, configurable norm/activation, `residual_scale`, and `zero_init_residual`.
 - **`Flatten(start_dim=1, end_dim=-1)` (`uvm/layers/shape.py`) & `MaxPool2d(kernel_size, stride=None, padding=0)` (`uvm/layers/pooling.py`):** Separated into domain modules matching `uvm.ops` and re-exported by `uvm.layers`.
 - **`Sequential(*modules)`:** Ordered `UVMModule` container supporting `len()`, iteration, integer indexing, and sequential `forward()`.
 - **`CrossEntropyLoss(reduction="mean")`:** `UVMModule` wrapper around `uvm.ops.cross_entropy_loss`.
 
 **Known Limitations (`uvm.layers`):**
-- `Conv2d` and `Linear` default to `device="cpu"` unless `device` is passed explicitly or `.to(device)` is called afterward.
-- `BatchNorm2d`, `LayerNorm`, and `ResidualBlock` are not yet implemented (scheduled for **UVM Core v0.2**).
+- `Conv2d`, `Linear`, `BatchNorm2d`, `LayerNorm`, and `ResidualBlock` default to `device="cpu"` unless `device` is passed explicitly or `.to(device)` is called afterward.
+- `norm="layernorm"` in `ResidualBlock` requires fixed `norm_spatial_shape=(H_out, W_out)` (or a custom `norm` callable).
+- `BatchNorm2d` requires `N * H * W > 1` in `train()` mode when `track_running_stats=True`.
 
 ---
 
@@ -113,20 +125,21 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 ## 5. `uvm.training` & `uvm.evaluation`
 
 ### `uvm/training/optimizers.py` (`Optimizer`, `SGD`, `Adam`)
-- **Public Interfaces:** `zero_grad(set_to_none=True)`, `step()`, `state_dict()`, `load_state_dict(state_dict)`.
-- **Math:**
-  - `SGD`: optional L2 weight decay, momentum buffer (`momentum`, `dampening`), optional `nesterov`.
-  - `Adam`: bias-corrected first/second moments ($\hat{m}_t, \hat{v}_t$), `betas`, `eps`, optional L2 `weight_decay`.
-- **Error Conditions:** `UVMConfigError` on invalid hyperparameters/empty params; `UVMNumericalError` on `NaN`/`Inf` gradients; `UVMCheckpointError` on mismatched optimizer type, param count, or tensor shape.
+- **Public Interfaces:** `zero_grad(set_to_none=True)`, `get_lr()`, `set_lr(lr)`, `to(device)`, `step()`, `state_dict()`, `load_state_dict(state_dict)`.
+- **Error Conditions:** `UVMConfigError` on invalid hyperparameters/empty params; `UVMNumericalError` on `NaN`/`Inf` gradients; `UVMCheckpointError` on mismatched optimizer type, param count, tensor shape, or corrupt `defaults['lr']`.
 
-### `uvm/training/trainer.py` (`Trainer`, `train_one_epoch`, `EpochMetrics`)
-- **Behavior:** Moves batches to resolved device, runs `zero_grad -> forward -> assert_finite -> loss -> backward -> step`, and optionally runs `evaluate_classifier` per epoch.
-- **Error Conditions:** `UVMConfigError` if `epochs <= 0`; `UVMDataValidationError` if dataloader yields 0 samples; `UVMNumericalError` on non-finite logits/loss/grads.
+### `uvm/training/schedulers.py`, `clipping.py`, `history.py`, `callbacks.py`
+- **Schedulers (`LRScheduler`, `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`):** Epoch- or batch-stepped deterministic LR adjustment with full `state_dict()` support and pre-mutation base-LR validation.
+- **Gradient Clipping (`clip_grad_norm_`, `clip_grad_value_`):** In-place global norm and elementwise clamping returning `GradNormStats` / `GradValueStats`; raises `UVMNumericalError` before mutating any gradient on `NaN`/`Inf`. *(Note: `clip_grad_value_` performs per-tensor `.item()` syncs.)*
+- **`TrainingHistory` & `EpochMetrics`:** Dataset-agnostic `Sequence[EpochMetrics]` with finite/schema validation, `get_series()`, `best_epoch()`, `to_dict()` (omitting `val_accuracy` when unrecorded), and atomic JSON persistence.
+- **Callbacks (`CallbackList`, `EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`):** Ordered execution, state persistence, unmodified exception propagation, and zero silent mutation of weights/LR. *(Note: `on_train_end` is skipped if training aborts via exception.)*
+
+### `uvm/training/trainer.py` (`Trainer`, `train_one_epoch`)
+- **Behavior:** Coordinates device placement, `zero_grad -> forward -> assert_finite -> loss -> backward -> [clip] -> step`, epoch/batch scheduler stepping, callbacks, and `TrainingHistory`.
 
 ### `uvm/evaluation/evaluator.py` (`evaluate_classifier`, `EvaluationResult`)
 - **Behavior:** Preserves prior `model.training` flag, switches to `eval()`, runs under `torch.no_grad()`, checks `assert_finite`, and computes weighted loss, overall accuracy, sample count, and `per_class_accuracy`.
 
 ### `uvm/training/checkpoint.py`
-- **Public Interfaces:** `CHECKPOINT_FORMAT_VERSION = 1`, `compute_config_hash`, `save_checkpoint`, `load_checkpoint`, `save_independent_model`.
-- **Safety Guarantees:** Writes detached CPU tensors atomically via temp file + `os.replace`; validates `format_version` and `architecture_hash` on load; `save_independent_model` raises `UVMCheckpointError` if `root_dir/<model_id>` already exists.
-- **Known Limitations:** Uses `torch.save` / `torch.load(..., weights_only=True)` rather than `safetensors` (scheduled for **UVM Deploy v0.1**).
+- **Public Interfaces:** `CHECKPOINT_FORMAT_VERSION = 2`, `SUPPORTED_CHECKPOINT_FORMAT_VERSIONS = (1, 2)`, `compute_config_hash`, `save_checkpoint`, `load_checkpoint(..., allow_partial_cuda_rng_restore=False)`, `save_independent_model`.
+- **Safety & Portability Guarantees:** Writes detached CPU tensors atomically via temp file + `os.replace` (`weights_only=True` compatible); loads `v1`/`v2` checkpoints portably across `CPU <-> CUDA` when `restore_rng=False`, while keeping `restore_rng=True` fail-loud on CUDA RNG mismatches unless `allow_partial_cuda_rng_restore=True` is opted in.

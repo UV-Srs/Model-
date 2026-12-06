@@ -1,6 +1,6 @@
 # UVM — Project Structure Specification
 
-**Document Status:** Synchronized (`UVM Core v0.1` — `v0.1.0`)
+**Document Status:** Updated for `UVM Core v0.2` (`uvm/core2` — CPU Validated, CUDA Pending)
 
 ---
 
@@ -19,13 +19,13 @@ UVM/
 ├── uvm/                            # Primary Python package
 │   ├── __init__.py
 │   ├── core/                       # Module, Parameter, Device, Reproducibility, Exceptions, Identity
-│   ├── ops/                        # Stateless mathematical tensor operations & numerical guards
-│   ├── layers/                     # Stateful NN layers (init, Linear, Conv2d, activations, norms, blocks)
+│   ├── ops/                        # Stateless ops: linear, conv, pooling, shape, activations, normalization, losses
+│   ├── layers/                     # Stateful NN layers (init, Linear, Conv2d, activations, normalization, ResidualBlock)
 │   ├── architectures/              # Custom UVM architectures (UVMMnistCNN, UVMBackbone, future modalities)
 │   ├── geometry/                   # Box math, keypoints, camera/scale calibration, measurement engine
 │   ├── tasks/                      # Task heads, losses, postprocessors, task contracts (CV & future modalities)
 │   ├── data/                       # Dataset validation, explicit format converters, splits, transforms, loaders
-│   ├── training/                   # Custom optimizers, schedulers, clipping, callbacks, Trainer, checkpoints
+│   ├── training/                   # Optimizers, schedulers, clipping, history, callbacks, Trainer, checkpoints
 │   ├── evaluation/                 # Held-out evaluation runner, task metrics, scientific comparison reports
 │   ├── inference/                  # Standalone prediction runtime using independent model bundles
 │   ├── export/                     # Independent model bundler, native & ONNX export + parity verifier
@@ -42,10 +42,11 @@ UVM/
 │   ├── integration/
 │   ├── convergence/
 │   └── device/
-├── examples/                       # End-to-end runnable milestone scripts (e.g., UVM Core v0.1 MNIST CNN)
+├── examples/                       # End-to-end runnable milestone scripts (train_mnist_cnn.py, train_gpu_foundation.py, train_core_v0_2.py)
 └── docs/                           # Architecture, roadmap, standards, testing, agent maps, ADRs
     ├── ARCHITECTURE_MAP.md
     ├── CORE_V0_1_VALIDATION_PLAN.md
+    ├── CORE_V0_2_GUIDE.md
     ├── DATA_FLOW.md
     ├── DECISION_LOG.md
     ├── DEPENDENCY_GRAPH.md

@@ -1,21 +1,27 @@
 """Custom activation layer modules.
 
 Purpose & Shapes:
-    Provide stateful/composable ``UVMModule`` activation wrappers (``(*) -> (*)``).
+    Provide composable ``UVMModule`` activation wrappers (``(*) -> (*)``) without
+    wrapping ``torch.nn.*`` modules.
 
 Public Interfaces:
-    ``ReLU()``
+    ``ReLU``, ``LeakyReLU``, ``SiLU``, ``GELU``, ``build_activation``.
 
 Dependencies:
-    ``torch``, ``uvm.core.module``, ``uvm.ops.activations``.
+    ``math``, ``collections.abc``, ``torch``, ``uvm.core.exceptions``,
+    ``uvm.core.module``, ``uvm.ops.activations``.
 """
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
+
 import torch
 
+from uvm.core.exceptions import UVMConfigError
 from uvm.core.module import UVMModule
-from uvm.ops.activations import relu
+from uvm.ops.activations import gelu, leaky_relu, relu, silu
 
 
 class ReLU(UVMModule):
@@ -29,3 +35,75 @@ class ReLU(UVMModule):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Apply elementwise ReLU to ``x``."""
         return relu(x)
+
+
+class LeakyReLU(UVMModule):
+    """Elementwise Leaky ReLU activation layer."""
+
+    def __init__(self, negative_slope: float = 0.01) -> None:
+        super().__init__()
+        if isinstance(negative_slope, bool) or not isinstance(negative_slope, (int, float)):
+            raise UVMConfigError(
+                f"negative_slope must be a finite float, got {negative_slope!r}."
+            )
+        slope = float(negative_slope)
+        if not math.isfinite(slope):
+            raise UVMConfigError(f"negative_slope must be finite, got {negative_slope!r}.")
+        self.negative_slope = slope
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply elementwise LeakyReLU to ``x``."""
+        return leaky_relu(x, negative_slope=self.negative_slope)
+
+    def __repr__(self) -> str:
+        return f"LeakyReLU(negative_slope={self.negative_slope})"
+
+
+class SiLU(UVMModule):
+    """Elementwise Sigmoid Linear Unit (SiLU / Swish) activation layer."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply elementwise SiLU to ``x``."""
+        return silu(x)
+
+
+class GELU(UVMModule):
+    """Elementwise Gaussian Error Linear Unit (GELU) activation layer."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply elementwise GELU to ``x``."""
+        return gelu(x)
+
+
+def build_activation(
+    activation: str | Callable[[], UVMModule] | None,
+) -> UVMModule | None:
+    """Construct a fresh activation ``UVMModule`` from a name or zero-arg factory."""
+    if activation is None:
+        return None
+    if isinstance(activation, str):
+        key = activation.strip().lower()
+        if key in {"none", "identity"}:
+            return None
+        if key == "relu":
+            return ReLU()
+        if key == "leaky_relu":
+            return LeakyReLU()
+        if key == "silu":
+            return SiLU()
+        if key == "gelu":
+            return GELU()
+        raise UVMConfigError(
+            f"Unsupported activation {activation!r}; expected 'relu', 'leaky_relu', "
+            "'silu', 'gelu', 'none', None, or a Callable[[], UVMModule]."
+        )
+    if callable(activation) and not isinstance(activation, UVMModule):
+        module = activation()
+        if not isinstance(module, UVMModule):
+            raise UVMConfigError(
+                f"Activation factory must return a UVMModule, got {type(module).__name__}."
+            )
+        return module
+    raise UVMConfigError(
+        "activation must be a string name, None, or a Callable[[], UVMModule] factory."
+    )
