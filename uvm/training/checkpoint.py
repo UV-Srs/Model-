@@ -29,14 +29,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from uvm.core.exceptions import UVMCheckpointError
+from uvm.core.exceptions import UVMCheckpointError, UVMConfigError
 from uvm.core.module import UVMModule
 from uvm.core.reproducibility import (
     compute_experiment_config_hash,
@@ -47,8 +47,8 @@ from uvm.training.history import TrainingHistory
 from uvm.training.optimizers import Optimizer
 from uvm.training.schedulers import LRScheduler
 
-CHECKPOINT_FORMAT_VERSION = 2
-SUPPORTED_CHECKPOINT_FORMAT_VERSIONS: tuple[int, ...] = (1, 2)
+CHECKPOINT_FORMAT_VERSION = 3
+SUPPORTED_CHECKPOINT_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3)
 
 
 def compute_config_hash(config: Mapping[str, Any]) -> str:
@@ -85,6 +85,54 @@ def _atomic_torch_save(path: Path, payload: Mapping[str, Any]) -> None:
         raise
 
 
+def _serialize_callbacks_state(callbacks: Any) -> list[dict[str, Any]] | None:
+    if callbacks is None:
+        return None
+    if hasattr(callbacks, "state_dict") and callable(callbacks.state_dict):
+        raw = callbacks.state_dict()
+        if not isinstance(raw, list):
+            raise UVMCheckpointError(
+                f"Callback container state_dict() must return a list, got {type(raw).__name__}."
+            )
+        return [dict(item) for item in raw]
+    if isinstance(callbacks, Iterable) and not isinstance(callbacks, (str, bytes, Mapping)):
+        states: list[dict[str, Any]] = []
+        for idx, cb in enumerate(callbacks):
+            if not hasattr(cb, "state_dict") or not callable(cb.state_dict):
+                raise UVMConfigError(
+                    f"callbacks[{idx}] lacks state_dict() for checkpoint serialization."
+                )
+            states.append(dict(cb.state_dict()))
+        return states
+    raise UVMConfigError(
+        f"callbacks must be CallbackList, sequence of callbacks, or None; "
+        f"got {type(callbacks).__name__}."
+    )
+
+
+def _restore_callbacks_state(callbacks: Any, raw_states: Any) -> None:
+    if not isinstance(raw_states, list):
+        raise UVMCheckpointError(
+            "Checkpoint 'callbacks_state_dict' must be a list when restoring callbacks."
+        )
+    if hasattr(callbacks, "load_state_dict") and callable(callbacks.load_state_dict):
+        callbacks.load_state_dict(raw_states)
+        return
+    if isinstance(callbacks, Iterable) and not isinstance(callbacks, (str, bytes, Mapping)):
+        cb_list = list(callbacks)
+        if len(cb_list) != len(raw_states):
+            raise UVMCheckpointError(
+                f"Callback count mismatch: expected {len(cb_list)}, got {len(raw_states)}."
+            )
+        for cb, state in zip(cb_list, raw_states, strict=True):
+            cb.load_state_dict(state)
+        return
+    raise UVMConfigError(
+        f"callbacks must be CallbackList, sequence of callbacks, or None; "
+        f"got {type(callbacks).__name__}."
+    )
+
+
 def save_checkpoint(
     path: str | Path,
     model: UVMModule,
@@ -96,14 +144,23 @@ def save_checkpoint(
     optimizer: Optimizer | None = None,
     scheduler: LRScheduler | None = None,
     epoch: int = 0,
+    global_step: int | None = None,
     metrics: Mapping[str, Any] | None = None,
     history: TrainingHistory | None = None,
+    callbacks: Any | None = None,
     rng_state: Mapping[str, Any] | None = None,
     reproducibility_metadata: Mapping[str, Any] | None = None,
     training_config: Mapping[str, Any] | None = None,
     extra_metadata: Mapping[str, Any] | None = None,
 ) -> Path:
     """Atomically save a UVM checkpoint with schema version and architecture hash."""
+    if global_step is not None and (
+        isinstance(global_step, bool) or not isinstance(global_step, int) or global_step < 0
+    ):
+        raise UVMConfigError(
+            f"global_step must be a non-negative int or None, got {global_step!r}."
+        )
+
     target = Path(path)
     # Persist detached CPU tensors so checkpoints load portably on CPU or CUDA hosts
     cpu_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
@@ -122,9 +179,12 @@ def save_checkpoint(
             "param_count": raw_opt["param_count"],
             "state": cpu_opt_state,
         }
+        if "param_groups" in raw_opt and raw_opt["param_groups"] is not None:
+            opt_state["param_groups"] = raw_opt["param_groups"]
 
     sched_state = scheduler.state_dict() if scheduler is not None else None
     hist_payload = history.to_dict() if history is not None else None
+    cb_states = _serialize_callbacks_state(callbacks)
     norm_train_cfg = (
         normalize_experiment_config(training_config) if training_config is not None else None
     )
@@ -143,12 +203,14 @@ def save_checkpoint(
         "architecture_config": dict(architecture_config),
         "architecture_hash": compute_config_hash(architecture_config),
         "epoch": epoch,
+        "global_step": global_step,
         "metrics": dict(metrics) if metrics is not None else {},
         "extra_metadata": dict(extra_metadata) if extra_metadata is not None else {},
         "model_state_dict": cpu_state,
         "optimizer_state_dict": opt_state,
         "scheduler_state_dict": sched_state,
         "training_history": hist_payload,
+        "callbacks_state_dict": cb_states,
         "rng_state": dict(rng_state) if rng_state is not None else None,
         "reproducibility_metadata": norm_repro,
         "training_config": norm_train_cfg,
@@ -163,13 +225,15 @@ def load_checkpoint(
     *,
     optimizer: Optimizer | None = None,
     scheduler: LRScheduler | None = None,
+    callbacks: Any | None = None,
     expected_architecture_config: Mapping[str, Any] | None = None,
+    expected_task: str | None = None,
     device: str | torch.device | None = None,
     strict: bool = True,
     restore_rng: bool = False,
     allow_partial_cuda_rng_restore: bool = False,
 ) -> dict[str, Any]:
-    """Load and validate a v1/v2 UVM checkpoint into ``model`` and optional state."""
+    """Load and validate a v1/v2/v3 UVM checkpoint into ``model`` and optional state."""
     target = Path(path)
     if not target.is_file():
         raise UVMCheckpointError(f"Checkpoint file not found: {target}")
@@ -186,6 +250,10 @@ def load_checkpoint(
         raise UVMCheckpointError(
             f"Unsupported checkpoint format_version {fmt_version!r}; "
             f"supported versions: {SUPPORTED_CHECKPOINT_FORMAT_VERSIONS}."
+        )
+    if expected_task is not None and payload.get("task") != expected_task:
+        raise UVMCheckpointError(
+            f"Checkpoint task mismatch: expected {expected_task!r}, got {payload.get('task')!r}."
         )
     if expected_architecture_config is not None:
         expected_hash = compute_config_hash(expected_architecture_config)
@@ -215,6 +283,12 @@ def load_checkpoint(
             raise UVMCheckpointError("Checkpoint missing 'scheduler_state_dict' for restore.")
         scheduler.load_state_dict(sched_state)
 
+    if callbacks is not None:
+        raw_cb_states = payload.get("callbacks_state_dict")
+        if raw_cb_states is None:
+            raise UVMCheckpointError("Checkpoint missing 'callbacks_state_dict' for restore.")
+        _restore_callbacks_state(callbacks, raw_cb_states)
+
     if restore_rng:
         rng_state = payload.get("rng_state")
         if not isinstance(rng_state, Mapping):
@@ -223,6 +297,14 @@ def load_checkpoint(
             rng_state,
             allow_partial_cuda_restore=allow_partial_cuda_rng_restore,
         )
+
+    raw_hist = payload.get("training_history")
+    if isinstance(raw_hist, Mapping):
+        payload["restored_history"] = TrainingHistory.from_dict(raw_hist)
+    else:
+        payload["restored_history"] = None
+    raw_gs = payload.get("global_step")
+    payload["global_step"] = int(raw_gs) if raw_gs is not None else 0
 
     return payload
 

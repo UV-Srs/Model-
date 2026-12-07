@@ -47,7 +47,7 @@ flowchart TB
 
 | Package | Responsibility | Owns | Does NOT Own |
 | :--- | :--- | :--- | :--- |
-| `uvm.core` | Runtime foundation | `UVMModule`, `UVMParameter`, device resolution, seeding, `UVMError` hierarchy, `model_id` generation | Neural math, training loops, dataset I/O |
+| `uvm.core` | Runtime foundation | `UVMModule`, `UVMParameter`, device resolution (`move_batch_to_device`), seeding, `TrainableTaskProtocol`/`TaskStepResult`/`TaskEvalResult` (`contracts.py`), `DeterministicEpochSampler` (`sampling.py`), `UVMError` hierarchy, `model_id` generation | Neural math, training loops, dataset I/O |
 | `uvm.ops` | Stateless differentiable math | `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `log_softmax`, `cross_entropy_loss`, `assert_finite` | Parameter storage, state mutation, optimizers |
 | `uvm.layers` | Stateful network modules & init | `Linear`, `Conv2d`, `ReLU`, `MaxPool2d`, `Flatten`, `Sequential`, `CrossEntropyLoss`, `init.*` | Training loop, optimizer state, dataset loading |
 | `uvm.architectures` | Model compositions | `UVMMnistCNN` (custom CNN built from UVM layers) | Loss computation, optimization, file serialization |

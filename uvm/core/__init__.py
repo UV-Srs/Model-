@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from uvm.core.contracts import (
+    LOSS_REDUCTION_MODES,
+    TaskEvalResult,
+    TaskStepResult,
+    TrainableTaskProtocol,
+)
 from uvm.core.device import (
     devices_match,
     empty_cuda_cache,
@@ -12,6 +18,7 @@ from uvm.core.device import (
     get_device_info,
     get_module_device,
     is_cuda_available,
+    move_batch_to_device,
     move_to_device,
     normalize_device,
     reset_cuda_peak_memory_stats,
@@ -41,10 +48,21 @@ from uvm.core.reproducibility import (
     set_rng_state,
     set_seed,
 )
+from uvm.core.sampling import (
+    DeterministicBatchLoader,
+    DeterministicEpochSampler,
+    collate_batch,
+)
 from uvm.core.validation import assert_finite, parse_pair
 
 __all__ = [
+    "LOSS_REDUCTION_MODES",
     "REPRODUCIBILITY_LIMITATIONS",
+    "DeterministicBatchLoader",
+    "DeterministicEpochSampler",
+    "TaskEvalResult",
+    "TaskStepResult",
+    "TrainableTaskProtocol",
     "UVMCheckpointError",
     "UVMConfigError",
     "UVMDataValidationError",
@@ -57,6 +75,7 @@ __all__ = [
     "UVMShapeError",
     "assert_finite",
     "capture_reproducibility_metadata",
+    "collate_batch",
     "compute_experiment_config_hash",
     "create_generator",
     "deterministic_shuffle_indices",
@@ -71,6 +90,7 @@ __all__ = [
     "get_module_device",
     "get_rng_state",
     "is_cuda_available",
+    "move_batch_to_device",
     "move_to_device",
     "normalize_device",
     "normalize_experiment_config",

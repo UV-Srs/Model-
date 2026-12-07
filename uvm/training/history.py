@@ -69,10 +69,10 @@ class EpochMetrics:
 
     epoch: int
     train_loss: float
-    train_accuracy: float
+    train_accuracy: float | None = None
     val_loss: float | None = None
     val_accuracy: float | None = None
-    learning_rate: float | None = None
+    learning_rate: float | None = None  # Group-0 LR active at epoch entry (pre-step).
     epoch_duration_seconds: float | None = None
     train_metrics: dict[str, float] = field(default_factory=dict)
     val_metrics: dict[str, float] = field(default_factory=dict)
@@ -107,6 +107,7 @@ class TrainingHistory(Sequence[EpochMetrics]):
         self.metadata: dict[str, Any] = (
             normalize_experiment_config(metadata) if metadata is not None else {}
         )
+        self._expected_has_train_acc: bool | None = None
         self._expected_has_val: bool | None = None
         self._expected_has_lr: bool | None = None
         self._expected_has_duration: bool | None = None
@@ -166,13 +167,12 @@ class TrainingHistory(Sequence[EpochMetrics]):
         v_metrics = _validate_metric_dict(val_metrics, "val_metrics")
         c_metrics = _validate_metric_dict(custom_metrics, "custom_metrics")
 
+        t_acc: float | None = None
         if train_accuracy is not None:
             t_acc = _validate_finite_scalar(train_accuracy, "train_accuracy")
             t_metrics.setdefault("accuracy", t_acc)
         elif "accuracy" in t_metrics:
             t_acc = t_metrics["accuracy"]
-        else:
-            t_acc = 0.0
 
         v_loss: float | None = None
         if val_loss is not None:
@@ -200,6 +200,7 @@ class TrainingHistory(Sequence[EpochMetrics]):
                 epoch_duration_seconds, "epoch_duration_seconds", non_negative=True
             )
 
+        has_train_acc = t_acc is not None
         has_val = v_loss is not None
         has_lr = lr_val is not None
         has_dur = dur_val is not None
@@ -208,6 +209,7 @@ class TrainingHistory(Sequence[EpochMetrics]):
         c_keys = frozenset(c_metrics.keys())
 
         if not self._records:
+            self._expected_has_train_acc = has_train_acc
             self._expected_has_val = has_val
             self._expected_has_lr = has_lr
             self._expected_has_duration = has_dur
@@ -215,6 +217,11 @@ class TrainingHistory(Sequence[EpochMetrics]):
             self._expected_val_keys = v_keys
             self._expected_custom_keys = c_keys
         else:
+            if has_train_acc != self._expected_has_train_acc:
+                raise UVMConfigError(
+                    f"Inconsistent train_accuracy presence at epoch {epoch}: "
+                    f"expected has_train_acc={self._expected_has_train_acc}, got {has_train_acc}."
+                )
             if has_val != self._expected_has_val:
                 raise UVMConfigError(
                     f"Inconsistent val_loss presence at epoch {epoch}: "
@@ -324,8 +331,9 @@ class TrainingHistory(Sequence[EpochMetrics]):
         series: dict[str, list[Any]] = {
             "epoch": [row.epoch for row in self._records],
             "train_loss": [row.train_loss for row in self._records],
-            "train_accuracy": [row.train_accuracy for row in self._records],
         }
+        if self._records and self._expected_has_train_acc:
+            series["train_accuracy"] = [row.train_accuracy for row in self._records]
         if self._records and self._expected_has_val:
             series["val_loss"] = [row.val_loss for row in self._records]
             if "accuracy" in (self._expected_val_keys or ()):
@@ -381,24 +389,15 @@ class TrainingHistory(Sequence[EpochMetrics]):
                     f"TrainingHistory epoch entry {idx} missing required 'epoch' or 'train_loss'."
                 )
             try:
-                raw_t_metrics = entry.get("train_metrics")
-                raw_t_acc = entry.get("train_accuracy")
-                passed_t_acc = (
-                    None
-                    if isinstance(raw_t_metrics, Mapping)
-                    and "accuracy" not in raw_t_metrics
-                    and raw_t_acc == 0.0
-                    else raw_t_acc
-                )
                 history.record(
                     entry["epoch"],
                     train_loss=entry["train_loss"],
-                    train_accuracy=passed_t_acc,
+                    train_accuracy=entry.get("train_accuracy"),
                     val_loss=entry.get("val_loss"),
                     val_accuracy=entry.get("val_accuracy"),
                     learning_rate=entry.get("learning_rate"),
                     epoch_duration_seconds=entry.get("epoch_duration_seconds"),
-                    train_metrics=raw_t_metrics,
+                    train_metrics=entry.get("train_metrics"),
                     val_metrics=entry.get("val_metrics"),
                     custom_metrics=entry.get("custom_metrics"),
                 )

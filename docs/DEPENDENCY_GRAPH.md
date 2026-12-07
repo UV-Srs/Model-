@@ -1,7 +1,7 @@
 # UVM — Verified Dependency Graph
 
-**Applies To:** `UVM Backbone v0.1` (`uvm/backbone-0.1`)  
-**Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py` plus `tests/integration/test_backbone_architecture_boundaries.py`.
+**Applies To:** `UVM Core Training Extensions` (`core-training`)  
+**Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py` plus `tests/integration/test_trainer_accumulation_and_resume.py` and `test_backbone_architecture_boundaries.py`.
 
 ---
 
@@ -20,10 +20,9 @@ flowchart TD
     ARCH --> LAYERS
     ARCH --> CORE
 
-    TRAIN --> EVAL
-    TRAIN --> LAYERS
-    TRAIN --> OPS["uvm.ops"]
     TRAIN --> CORE
+    TRAIN -. "legacy default (task=None)" .-> EVAL
+    TRAIN -. "legacy default (task=None)" .-> LAYERS
 
     EVAL --> LAYERS
     EVAL --> OPS
@@ -45,6 +44,8 @@ flowchart TD
   - `validation.py` -> `uvm.core.exceptions` (`torch`)
   - `parameter.py` -> `uvm.core.device`, `uvm.core.exceptions`
   - `module.py` -> `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.parameter`
+  - `contracts.py` -> `uvm.core.exceptions`, `uvm.core.module` (`torch`)
+  - `sampling.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility` (`torch`)
 - `uvm.ops`:
   - `activations.py` -> `uvm.core.exceptions`
   - `shape.py` -> `uvm.core.exceptions`
@@ -80,7 +81,7 @@ flowchart TD
   - `history.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility`
   - `checkpoint.py` -> `uvm.core.{exceptions,module,reproducibility}`, `uvm.training.{history,optimizers,schedulers}`
   - `callbacks.py` -> `uvm.core.{exceptions,module,reproducibility}`, `uvm.training.{checkpoint,history,optimizers,schedulers}`
-  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.training.{callbacks,clipping,history,optimizers,schedulers}`
+  - `trainer.py` -> `uvm.core.*`, `uvm.evaluation.evaluator`, `uvm.layers.losses`, `uvm.training.{callbacks,clipping,history,optimizers,schedulers}` (*never imports `uvm.tasks` or `uvm.ops`*)
 
 ---
 
@@ -91,8 +92,9 @@ flowchart TD
 2. `uvm.ops` imports only from `uvm.core` (and internal `uvm.ops._validation`).
 3. `uvm.layers` imports only from `uvm.core` and `uvm.ops` (never `uvm.architectures`, `uvm.training`, or `uvm.evaluation`).
 4. `uvm.architectures` imports only from `uvm.core` and `uvm.layers` (never `uvm.tasks`, `uvm.training`, `uvm.evaluation`, or `uvm.data`).
-5. `uvm.evaluation` never imports from `uvm.training`.
-6. **Zero circular imports** exist across the codebase.
+5. `uvm.training` depends solely on `uvm.core.contracts.TrainableTaskProtocol` for generic task execution (never importing `uvm.tasks`, `uvm.ops`, or `uvm.data`).
+6. `uvm.evaluation` never imports from `uvm.training`.
+7. **Zero circular imports** exist across the codebase.
 
 ### Resolved Internal Coupling Notes (`uvm/core` Cleanup)
 - `parse_pair` and `assert_finite` now live in `uvm.core.validation` (with thin backward-compatible re-exports in `uvm.ops`).

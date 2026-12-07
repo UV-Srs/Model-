@@ -11,7 +11,8 @@ Public Interfaces:
     ``resolve_device``, ``get_device_info``, ``ensure_same_device``,
     ``get_cuda_memory_stats``, ``reset_cuda_peak_memory_stats``, ``empty_cuda_cache``,
     ``get_module_device``, ``ensure_module_device``,
-    ``ensure_model_and_tensors_on_same_device``, ``move_to_device``.
+    ``ensure_model_and_tensors_on_same_device``, ``move_to_device``,
+    ``move_batch_to_device``.
 
 Inputs & Outputs:
     Accepts ``str | torch.device | None`` specs (``"auto"``, ``"cpu"``, ``"cuda[:idx]"``)
@@ -34,7 +35,8 @@ Known Limitations:
 from __future__ import annotations
 
 import platform
-from typing import TYPE_CHECKING, Any, TypeVar
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import torch
 
@@ -300,42 +302,45 @@ def ensure_model_and_tensors_on_same_device(
     return tensor_device
 
 
-def move_to_device(
+def _move_object_to_resolved_device(
     obj: T,
-    device: str | torch.device | None = None,
+    target: torch.device,
     *,
-    non_blocking: bool = False,
+    non_blocking: bool,
 ) -> T:
-    """Safely transfer a tensor, parameter, module, or nested container to ``device``.
-
-    Raises:
-        UVMDeviceError: If the target device is invalid or CUDA memory allocation fails.
-    """
     from uvm.core.module import UVMModule
     from uvm.core.parameter import UVMParameter
 
-    target = resolve_device(device)
     try:
         if isinstance(obj, torch.Tensor):
             if normalize_device(obj.device) == target:
                 return obj
-            return obj.to(device=target, non_blocking=non_blocking)  # type: ignore[return-value]
+            return cast(T, obj.to(device=target, non_blocking=non_blocking))
         if isinstance(obj, UVMParameter):
-            return obj.to(device=target, non_blocking=non_blocking)  # type: ignore[return-value]
+            return cast(T, obj.to(device=target, non_blocking=non_blocking))
         if isinstance(obj, UVMModule):
             return obj.to(device=target, non_blocking=non_blocking)
         if isinstance(obj, tuple):
-            return tuple(
-                move_to_device(item, target, non_blocking=non_blocking) for item in obj
-            )  # type: ignore[return-value]
+            moved_tuple_items: list[Any] = [
+                _move_object_to_resolved_device(item, target, non_blocking=non_blocking)
+                for item in obj
+            ]
+            if hasattr(obj, "_fields"):
+                namedtuple_ctor: Any = type(obj)
+                return cast(T, namedtuple_ctor(*moved_tuple_items))
+            return cast(T, tuple(moved_tuple_items))
         if isinstance(obj, list):
-            return [
-                move_to_device(item, target, non_blocking=non_blocking) for item in obj
-            ]  # type: ignore[return-value]
-        if isinstance(obj, dict):
-            return {
-                k: move_to_device(v, target, non_blocking=non_blocking) for k, v in obj.items()
-            }  # type: ignore[return-value]
+            moved_list_items: list[Any] = [
+                _move_object_to_resolved_device(item, target, non_blocking=non_blocking)
+                for item in obj
+            ]
+            return cast(T, moved_list_items)
+        if isinstance(obj, Mapping):
+            moved_mapping: dict[Any, Any] = {
+                k: _move_object_to_resolved_device(v, target, non_blocking=non_blocking)
+                for k, v in obj.items()
+            }
+            return cast(T, moved_mapping)
     except torch.cuda.OutOfMemoryError as exc:
         stats = get_cuda_memory_stats(target) if target.type == "cuda" else {}
         raise UVMDeviceError(
@@ -347,3 +352,33 @@ def move_to_device(
             f"Device transfer of {type(obj).__name__} to {target} failed: {exc}"
         ) from exc
     return obj
+
+
+def move_to_device(
+    obj: T,
+    device: str | torch.device | None = None,
+    *,
+    non_blocking: bool = False,
+) -> T:
+    """Safely transfer a tensor, parameter, module, or nested container to ``device``.
+
+    Raises:
+        UVMDeviceError: If the target device is invalid or CUDA memory allocation fails.
+    """
+    target = resolve_device(device)
+    return _move_object_to_resolved_device(obj, target, non_blocking=non_blocking)
+
+
+def move_batch_to_device(
+    batch: T,
+    device: str | torch.device | None = None,
+    *,
+    non_blocking: bool = False,
+) -> T:
+    """Recursively move tensors inside arbitrarily nested batch structures to ``device``.
+
+    Supports ``torch.Tensor``, ``dict`` / ``Mapping``, ``list``, ``tuple``, and
+    ``namedtuple`` containers while passing non-tensor metadata through untouched.
+    """
+    target = resolve_device(device)
+    return _move_object_to_resolved_device(batch, target, non_blocking=non_blocking)
