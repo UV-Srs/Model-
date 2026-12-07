@@ -43,17 +43,18 @@ from uvm.training.schedulers import LRScheduler
 
 @dataclass(frozen=True)
 class BatchMetrics:
-    """Telemetry snapshot emitted after each training batch."""
+    """Telemetry snapshot emitted after each training micro-batch or optimizer update."""
 
     epoch: int
     batch_idx: int
     global_step: int
     batch_size: int
     loss: float
-    accuracy: float
-    learning_rate: float
+    accuracy: float | None = None
+    learning_rate: float = 0.0
     grad_norm: float | None = None
     grad_clipped: bool = False
+    metrics: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -70,6 +71,8 @@ class CallbackContext:
     global_step: int = 0
     stop_training: bool = False
     extras: dict[str, Any] = field(default_factory=dict)
+    callbacks: CallbackList | None = field(default=None, repr=False)
+    _defer_epoch_finalize: bool = field(default=False, repr=False)
 
     def request_stop(self) -> None:
         """Signal the training loop to terminate gracefully after the current epoch."""
@@ -91,12 +94,35 @@ def _extract_monitored_metric(metrics: EpochMetrics, monitor: str) -> float:
                 f"Callback monitored metric {monitor!r} is None at epoch {metrics.epoch}."
             )
         return float(raw)
-    if monitor in metrics.val_metrics:
-        return float(metrics.val_metrics[monitor])
-    if monitor in metrics.train_metrics:
-        return float(metrics.train_metrics[monitor])
-    if monitor in metrics.custom_metrics:
-        return float(metrics.custom_metrics[monitor])
+
+    if monitor.startswith("val."):
+        key = monitor.removeprefix("val.")
+        if key in metrics.val_metrics:
+            return float(metrics.val_metrics[key])
+        if key == "loss" and metrics.val_loss is not None:
+            return float(metrics.val_loss)
+        if key == "accuracy" and metrics.val_accuracy is not None:
+            return float(metrics.val_accuracy)
+    elif monitor.startswith("train."):
+        key = monitor.removeprefix("train.")
+        if key in metrics.train_metrics:
+            return float(metrics.train_metrics[key])
+        if key == "loss":
+            return float(metrics.train_loss)
+        if key == "accuracy" and metrics.train_accuracy is not None:
+            return float(metrics.train_accuracy)
+    elif monitor.startswith("custom."):
+        key = monitor.removeprefix("custom.")
+        if key in metrics.custom_metrics:
+            return float(metrics.custom_metrics[key])
+    else:
+        if monitor in metrics.val_metrics:
+            return float(metrics.val_metrics[monitor])
+        if monitor in metrics.train_metrics:
+            return float(metrics.train_metrics[monitor])
+        if monitor in metrics.custom_metrics:
+            return float(metrics.custom_metrics[monitor])
+
     raise UVMConfigError(
         f"Callback monitored metric {monitor!r} not found in epoch {metrics.epoch} metrics."
     )
@@ -116,6 +142,11 @@ class Callback:
 
     def on_epoch_end(self, epoch: int, metrics: EpochMetrics, context: CallbackContext) -> None:
         """Called after epoch evaluation, history recording, and optional epoch scheduler step."""
+
+    def on_epoch_finalize(
+        self, epoch: int, metrics: EpochMetrics, context: CallbackContext
+    ) -> None:
+        """Called after all callbacks finish ``on_epoch_end`` (e.g. deferred checkpoint writes)."""
 
     def on_batch_begin(self, batch_idx: int, context: CallbackContext) -> None:
         """Called before forward/backward on each training batch."""
@@ -178,8 +209,15 @@ class CallbackList:
             cb.on_epoch_begin(epoch, context)
 
     def on_epoch_end(self, epoch: int, metrics: EpochMetrics, context: CallbackContext) -> None:
+        prev_defer = context._defer_epoch_finalize
+        context._defer_epoch_finalize = True
+        try:
+            for cb in self.callbacks:
+                cb.on_epoch_end(epoch, metrics, context)
+        finally:
+            context._defer_epoch_finalize = prev_defer
         for cb in self.callbacks:
-            cb.on_epoch_end(epoch, metrics, context)
+            cb.on_epoch_finalize(epoch, metrics, context)
 
     def on_batch_begin(self, batch_idx: int, context: CallbackContext) -> None:
         for cb in self.callbacks:
@@ -325,6 +363,15 @@ class ModelCheckpoint(Callback):
         self.best_score: float | None = None
         self.best_epoch: int | None = None
         self.last_saved_path: str | None = None
+        self._pending_save: (
+            tuple[int, EpochMetrics, CallbackContext, float | None, int | None] | None
+        ) = None
+
+    def on_train_begin(self, context: CallbackContext) -> None:
+        self._pending_save = None
+
+    def on_epoch_begin(self, epoch: int, context: CallbackContext) -> None:
+        self._pending_save = None
 
     def _is_improvement(self, current: float) -> bool:
         if self.best_score is None:
@@ -336,32 +383,69 @@ class ModelCheckpoint(Callback):
             return Path(self.checkpoint_path.format(epoch=epoch))
         return Path(self.checkpoint_path)
 
+    def _flush_checkpoint(
+        self,
+        epoch: int,
+        metrics: EpochMetrics,
+        context: CallbackContext,
+        prev_best_score: float | None,
+        prev_best_epoch: int | None,
+    ) -> None:
+        target = self._resolve_target(epoch)
+        prev_saved_path = self.last_saved_path
+        self.last_saved_path = str(target)
+        try:
+            saved_path = save_checkpoint(
+                target,
+                context.model,
+                model_id=self.model_id,
+                task=self.task,
+                architecture_name=self.architecture_name,
+                architecture_config=self.architecture_config,
+                optimizer=context.optimizer if self.save_optimizer else None,
+                scheduler=context.scheduler if self.save_scheduler else None,
+                epoch=epoch,
+                global_step=context.global_step,
+                metrics=metrics.to_dict(),
+                history=context.history if self.save_history else None,
+                callbacks=context.callbacks,
+                rng_state=get_rng_state() if self.save_rng_state else None,
+            )
+        except Exception:
+            self.best_score = prev_best_score
+            self.best_epoch = prev_best_epoch
+            self.last_saved_path = prev_saved_path
+            raise
+        self.last_saved_path = str(saved_path)
+
     def on_epoch_end(self, epoch: int, metrics: EpochMetrics, context: CallbackContext) -> None:
         current = _extract_monitored_metric(metrics, self.monitor)
         improved = self._is_improvement(current)
         if self.save_best_only and not improved:
+            self._pending_save = None
             return
 
+        prev_best_score = self.best_score
+        prev_best_epoch = self.best_epoch
         if improved:
             self.best_score = current
             self.best_epoch = epoch
 
-        target = self._resolve_target(epoch)
-        saved_path = save_checkpoint(
-            target,
-            context.model,
-            model_id=self.model_id,
-            task=self.task,
-            architecture_name=self.architecture_name,
-            architecture_config=self.architecture_config,
-            optimizer=context.optimizer if self.save_optimizer else None,
-            scheduler=context.scheduler if self.save_scheduler else None,
-            epoch=epoch,
-            metrics=metrics.to_dict(),
-            history=context.history if self.save_history else None,
-            rng_state=get_rng_state() if self.save_rng_state else None,
-        )
-        self.last_saved_path = str(saved_path)
+        if not context._defer_epoch_finalize:
+            self._flush_checkpoint(epoch, metrics, context, prev_best_score, prev_best_epoch)
+            return
+
+        self._pending_save = (epoch, metrics, context, prev_best_score, prev_best_epoch)
+
+    def on_epoch_finalize(
+        self, epoch: int, metrics: EpochMetrics, context: CallbackContext
+    ) -> None:
+        pending = self._pending_save
+        self._pending_save = None
+        if pending is None:
+            return
+        p_epoch, p_metrics, p_context, prev_best_score, prev_best_epoch = pending
+        self._flush_checkpoint(p_epoch, p_metrics, p_context, prev_best_score, prev_best_epoch)
 
     def state_dict(self) -> dict[str, Any]:
         return {
@@ -375,9 +459,15 @@ class ModelCheckpoint(Callback):
 
     def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
         super().load_state_dict(state_dict)
+        if (
+            ("monitor" in state_dict and state_dict.get("monitor") != self.monitor)
+            or ("mode" in state_dict and state_dict.get("mode") != self.mode)
+        ):
+            raise UVMCheckpointError("ModelCheckpoint monitor/mode mismatch in state_dict.")
         self.best_score = state_dict.get("best_score")
         self.best_epoch = state_dict.get("best_epoch")
         self.last_saved_path = state_dict.get("last_saved_path")
+        self._pending_save = None
 
 
 class LearningRateMonitor(Callback):
@@ -458,11 +548,21 @@ class ProgressLogger(Callback):
         parts = [
             f"Epoch {epoch}/{context.total_epochs}",
             f"train_loss={metrics.train_loss:.4f}",
-            f"train_acc={metrics.train_accuracy:.4f}",
         ]
-        if metrics.val_loss is not None and metrics.val_accuracy is not None:
+        if metrics.train_accuracy is not None:
+            parts.append(f"train_acc={metrics.train_accuracy:.4f}")
+        for key in sorted(metrics.train_metrics):
+            if key == "accuracy":
+                continue
+            parts.append(f"train.{key}={metrics.train_metrics[key]:.4f}")
+        if metrics.val_loss is not None:
             parts.append(f"val_loss={metrics.val_loss:.4f}")
+        if metrics.val_accuracy is not None:
             parts.append(f"val_acc={metrics.val_accuracy:.4f}")
+        for key in sorted(metrics.val_metrics):
+            if key == "accuracy":
+                continue
+            parts.append(f"val.{key}={metrics.val_metrics[key]:.4f}")
         if metrics.learning_rate is not None:
             parts.append(f"lr={metrics.learning_rate:.6g}")
         if metrics.epoch_duration_seconds is not None:

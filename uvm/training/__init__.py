@@ -28,7 +28,7 @@ from uvm.training.clipping import (
     clip_grad_value_,
 )
 from uvm.training.history import HISTORY_FORMAT_VERSION, EpochMetrics, TrainingHistory
-from uvm.training.optimizers import SGD, Adam, Optimizer
+from uvm.training.optimizers import SGD, Adam, AdamW, Optimizer
 from uvm.training.schedulers import (
     CosineAnnealingLR,
     ExponentialLR,
@@ -36,6 +36,7 @@ from uvm.training.schedulers import (
     LRScheduler,
     MultiStepLR,
     StepLR,
+    WarmupLRScheduler,
 )
 from uvm.training.trainer import Trainer, train_one_epoch
 
@@ -44,6 +45,7 @@ __all__ = [
     "HISTORY_FORMAT_VERSION",
     "SUPPORTED_CHECKPOINT_FORMAT_VERSIONS",
     "Adam",
+    "AdamW",
     "BatchMetrics",
     "Callback",
     "CallbackContext",
@@ -66,6 +68,7 @@ __all__ = [
     "StepLR",
     "Trainer",
     "TrainingHistory",
+    "WarmupLRScheduler",
     "clip_grad_norm_",
     "clip_grad_value_",
     "compute_config_hash",

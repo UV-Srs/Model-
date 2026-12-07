@@ -1,6 +1,6 @@
-# UVM — Module Reference (`UVM Core v0.2` — `v0.2.0`)
+# UVM — Module Reference (`UVM Core Training Infrastructure Extensions`)
 
-This document describes **only implemented modules** present in `UVM Core v0.2`. All neural engine operations execute on PyTorch tensors and `torch.autograd` (no custom UVM tensor engine or custom autograd engine exists yet).
+This document describes **only implemented modules** currently present on `core-training` (`UVM Core v0.1`, `UVM GPU Foundation`, `UVM Core v0.2`, `UVM Backbone v0.1`, and `UVM Core Training Infrastructure Extensions`). All neural engine operations execute on PyTorch tensors and `torch.autograd` (no custom UVM tensor engine or custom autograd engine exists yet).
 
 ---
 
@@ -22,7 +22,7 @@ This document describes **only implemented modules** present in `UVM Core v0.2`.
   - `get_cuda_memory_stats(device=None) -> dict[str, int]`, `reset_cuda_peak_memory_stats(device=None)`, `empty_cuda_cache()`
   - `ensure_same_device(*tensors) -> torch.device`
   - `get_module_device(module)`, `ensure_module_device(module, expected_device=None)`, `ensure_model_and_tensors_on_same_device(module, *tensors)`
-  - `move_to_device(obj, device=None, *, non_blocking=False)`
+  - `move_to_device(obj, device=None, *, non_blocking=False)`, `move_batch_to_device(batch, device=None, *, non_blocking=False)` (recursively transfers tensors inside nested `Mapping`/`list`/`tuple`/`namedtuple` containers)
 - **Inputs/Outputs & Behavior:** `None` or `"auto"` selects CUDA if available else CPU; explicit `"cuda[:idx]"` raises `UVMDeviceError` when unavailable unless `allow_cpu_fallback=True`.
 - **Error Conditions:** Raises `UVMDeviceError` on empty/malformed device strings, unavailable CUDA, out-of-range CUDA index, unsupported device types (e.g., MPS not yet supported), mixed-device models, cross-tensor/module mismatches, or CUDA OOM failures.
 - **Dependencies:** `platform`, `torch`, `uvm.core.exceptions`.
@@ -48,6 +48,14 @@ This document describes **only implemented modules** present in `UVM Core v0.2`.
 - **Error Conditions:** Raises `UVMConfigError` if `torch.nn.Module` or `torch.nn.Parameter` is assigned, or on invalid attribute names; raises `UVMCheckpointError` on strict key mismatches or tensor shape mismatches during `load_state_dict`.
 - **Dependencies:** `torch`, `uvm.core.device`, `uvm.core.exceptions`, `uvm.core.parameter`.
 - **Known Limitations:** `load_state_dict` buffer matching uses object identity (`v is buf`) against `named_buffers()`, which assumes distinct buffer objects across submodules.
+
+### `uvm/core/contracts.py` & `uvm/core/sampling.py`
+- **Purpose:** Lower-tier structural task protocol (decoupling `uvm.training` from future `uvm.tasks`) and deterministic, isolated epoch-aware sampling/collation utilities.
+- **Public Interfaces (`uvm.core`):**
+  - `LOSS_REDUCTION_MODES` (`("mean", "sum", "step_mean", "none")`), `TaskStepResult(loss, batch_size, primary_metric=None, metrics=..., loss_reduction="mean")`, `TaskEvalResult(loss, primary_metric_name, primary_metric_value, metrics=..., details=None)`, `TrainableTaskProtocol` (`task_name`, `move_batch_to_device`, `train_step`, `evaluate`).
+  - `DeterministicEpochSampler(num_samples, *, shuffle=True, seed=0, epoch=0, drop_last=False)`, `collate_batch(samples)`, `DeterministicBatchLoader(...)`.
+- **Behavior & Contracts:** `TaskStepResult` requires a finite scalar tensor (`numel() == 1`). `loss_reduction` specifies micro-batch reduction semantics (`"mean"` sample-mean weighted by $n_j$ and normalized by window samples $N_W$; `"sum"` sample-sum normalized by $N_W$ into sample-mean; `"step_mean"` averaged equally across active steps $k_W$; `"none"` unscaled scalar sum across steps in window). `DeterministicEpochSampler` derives permutations solely from `(seed, epoch)` via isolated generators and validates matching `num_samples`, `shuffle`, `seed`, `drop_last`, and `epoch` in `load_state_dict()`.
+- **Error Conditions:** Raises `UVMConfigError` / `UVMNumericalError` on invalid or non-finite task step/eval results or missing explicit shuffle seed, and `UVMCheckpointError` on sampler `state_dict` mismatches.
 
 ### `uvm/core/reproducibility.py` & `uvm/core/identity.py`
 - **Purpose:** Deterministic RNG seeding, RNG snapshot/restore, isolated generators, epoch shuffling, experiment metadata capture, and collision-free model identifiers.
@@ -132,22 +140,30 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 
 ## 5. `uvm.training` & `uvm.evaluation`
 
-### `uvm/training/optimizers.py` (`Optimizer`, `SGD`, `Adam`)
-- **Public Interfaces:** `zero_grad(set_to_none=True)`, `get_lr()`, `set_lr(lr)`, `to(device)`, `step()`, `state_dict()`, `load_state_dict(state_dict)`.
-- **Error Conditions:** `UVMConfigError` on invalid hyperparameters/empty params; `UVMNumericalError` on `NaN`/`Inf` gradients; `UVMCheckpointError` on mismatched optimizer type, param count, tensor shape, or corrupt `defaults['lr']`.
+### `uvm/training/optimizers.py` (`Optimizer`, `SGD`, `Adam`, `AdamW`)
+- **Purpose:** Parameter-group optimization built independently of `torch.optim.Optimizer`.
+- **Algorithms & Interfaces:**
+  - `SGD(params, lr=0.01, momentum=0.0, weight_decay=0.0, dampening=0.0, nesterov=False)`: per-group L2 weight decay, classical/dampened momentum, and Nesterov momentum.
+  - `Adam(params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0)`: bias-corrected adaptive moments with coupled L2 weight decay via shared `_BaseAdamOptimizer`.
+  - `AdamW(params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01)`: decoupled weight decay ($\theta \leftarrow \theta(1 - \eta\lambda)$ before moment updates) via `_BaseAdamOptimizer`.
+  - Parameter-group & state API: `param_groups`, `add_param_group()`, `get_lr(group_index=0)`, `get_lrs()`, `set_lr(lr)` (uniformly updates `defaults["lr"]`, all groups, and `self.lr`), `set_lrs(lrs)` (updates per-group `"lr"` without overwriting `defaults["lr"]`, keeping `add_param_group()` defaults intact across scheduler steps), `zero_grad(set_to_none=True)`, `to(device)`, `step()`, `state_dict()`, and `load_state_dict()`.
+- **State Restoration & Error Conditions:** `load_state_dict()` validates `optimizer_type`, `param_count`, `defaults`, `param_groups`, finite state tensors, non-negative integer `"step"` counters, and integer/integer-string state keys (`UVMCheckpointError`), synchronizes `defaults` and subclass mirror attributes cleanly, and moves restored state tensors onto `param.device` and `param.dtype`. Raises `UVMConfigError` on invalid hyperparameters/empty/duplicate params, `UVMNumericalError` on `NaN`/`Inf` gradients, and `UVMDeviceError` on tensor/state device mismatches or CUDA OOM.
 
-### `uvm/training/schedulers.py`, `clipping.py`, `history.py`, `callbacks.py`
-- **Schedulers (`LRScheduler`, `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`):** Epoch- or batch-stepped deterministic LR adjustment with full `state_dict()` support and pre-mutation base-LR validation.
-- **Gradient Clipping (`clip_grad_norm_`, `clip_grad_value_`):** In-place global norm and elementwise clamping returning `GradNormStats` / `GradValueStats`; raises `UVMNumericalError` before mutating any gradient on `NaN`/`Inf`. *(Note: `clip_grad_value_` performs per-tensor `.item()` syncs.)*
-- **`TrainingHistory` & `EpochMetrics`:** Dataset-agnostic `Sequence[EpochMetrics]` with finite/schema validation, `get_series()`, `best_epoch()`, `to_dict()` (omitting `val_accuracy` when unrecorded), and atomic JSON persistence.
-- **Callbacks (`CallbackList`, `EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`):** Ordered execution, state persistence, unmodified exception propagation, and zero silent mutation of weights/LR. *(Note: `on_train_end` is skipped if training aborts via exception.)*
+### `uvm/training/schedulers.py` (`LRScheduler`, `StepLR`, `MultiStepLR`, `ExponentialLR`, `CosineAnnealingLR`, `LinearLR`, `WarmupLRScheduler`)
+- **Public Interfaces & Behavior:** Per-group proportional LR scaling (`base_lrs`, `base_lr`, `compute_lrs()`, `get_last_lr()`, `get_last_lrs()`), epoch- or update-stepped schedules (`scheduler_step_on` in `{"epoch", "batch"}`), and unified piecewise `WarmupLRScheduler` (linear warmup followed by `"constant"`, `"cosine"`, `"step"`, `"multistep"`, `"exponential"`, or `"linear"`) computed analytically from untouched `base_lrs`.
+- **State Validation & Error Conditions:** Raises `UVMConfigError` on invalid scheduler arguments/pre-mutation `base_lr` checks (`eta_min > peak_lr` validated across every group before mutating optimizer LRs). `load_state_dict()` validates `scheduler_type`, non-negative `last_epoch`, required `config` `Mapping` (exact keys and type-strict values rejecting `bool`-as-`int` and `NaN`), group counts, `base_lr`/`base_lrs`, and `last_lr`/`last_lrs` consistency against computed LRs (`UVMCheckpointError`), while remaining backward-compatible with `v0.2` single-group state dicts omitting `base_lrs`/`last_lrs`.
+
+### `uvm/training/clipping.py`, `history.py`, `callbacks.py`
+- **Gradient Clipping (`clip_grad_norm_`, `clip_grad_value_`):** In-place global norm and elementwise clamping returning `GradNormStats` / `GradValueStats`; raises `UVMNumericalError` before mutating any gradient on `NaN`/`Inf`. *(Known Limitation: `clip_grad_value_` performs per-tensor `.item()` syncs.)*
+- **`TrainingHistory` & `EpochMetrics`:** Dataset-agnostic `Sequence[EpochMetrics]` supporting nullable `train_accuracy=None` (distinct from valid `0.0`), arbitrary `train_metrics`/`val_metrics`/`custom_metrics`, series gating (`to_dict()`), atomic JSON `save()`/`load()`, and `from_dict()` preserving missing (`None`), valid `0.0`, and nonzero accuracy across legacy and `v3` formats. `EpochMetrics.learning_rate` consistently records the group-0 LR active at epoch entry (pre-step).
+- **Callbacks (`CallbackList`, `EarlyStopping`, `ModelCheckpoint`, `LearningRateMonitor`, `ProgressLogger`):** `CallbackList.on_epoch_end` dispatches two-phase epoch finalization (`on_epoch_end` across all callbacks followed by `on_epoch_finalize`) so `ModelCheckpoint` snapshots complete post-epoch-end state for every callback regardless of registration order without masking exceptions (`_pending_save` is cleared cleanly on exception; write errors roll back `best_score`/`best_epoch`/`last_saved_path`; `ModelCheckpoint.load_state_dict` validates matching `monitor`/`mode`). `BatchMetrics` supports optional `accuracy=None` and `metrics` dict; `_extract_monitored_metric` routes `"val.<k>"`, `"train.<k>"`, `"custom.<k>"`, and bare keys; `ProgressLogger` renders available metrics when `accuracy` is `None`. *(Known Limitation: `on_train_end` is skipped if training aborts via an exception.)*
 
 ### `uvm/training/trainer.py` (`Trainer`, `train_one_epoch`)
-- **Behavior:** Coordinates device placement, `zero_grad -> forward -> assert_finite -> loss -> backward -> [clip] -> step`, epoch/batch scheduler stepping, callbacks, and `TrainingHistory`.
+- **Behavior:** Preserves legacy `Trainer(model, CrossEntropyLoss(), optimizer)` and `train_one_epoch(...)` while supporting any `TrainableTaskProtocol` (`task=...`), unified gradient accumulation and loss/metric normalization across all four `loss_reduction` modes (`"mean"`, `"sum"`, `"step_mean"`, `"none"`) for both `gradient_accumulation_steps == 1` and `> 1`, unequal micro-batches, and incomplete final windows; applies gradient clipping and batch scheduler stepping once per update window, invokes `set_epoch()` on epoch-aware loaders, tracks `start_global_step`, enforces finite checks, and records consistent pre-step `EpochMetrics.learning_rate` telemetry.
 
 ### `uvm/evaluation/evaluator.py` (`evaluate_classifier`, `EvaluationResult`)
 - **Behavior:** Preserves prior `model.training` flag, switches to `eval()`, runs under `torch.no_grad()`, checks `assert_finite`, and computes weighted loss, overall accuracy, sample count, and `per_class_accuracy`.
 
 ### `uvm/training/checkpoint.py`
-- **Public Interfaces:** `CHECKPOINT_FORMAT_VERSION = 2`, `SUPPORTED_CHECKPOINT_FORMAT_VERSIONS = (1, 2)`, `compute_config_hash`, `save_checkpoint`, `load_checkpoint(..., allow_partial_cuda_rng_restore=False)`, `save_independent_model`.
-- **Safety & Portability Guarantees:** Writes detached CPU tensors atomically via temp file + `os.replace` (`weights_only=True` compatible); loads `v1`/`v2` checkpoints portably across `CPU <-> CUDA` when `restore_rng=False`, while keeping `restore_rng=True` fail-loud on CUDA RNG mismatches unless `allow_partial_cuda_rng_restore=True` is opted in.
+- **Public Interfaces:** `CHECKPOINT_FORMAT_VERSION = 3`, `SUPPORTED_CHECKPOINT_FORMAT_VERSIONS = (1, 2, 3)`, `compute_config_hash`, `save_checkpoint`, `load_checkpoint(..., callbacks=..., expected_task=..., allow_partial_cuda_rng_restore=False)`, `save_independent_model`.
+- **Format Versioning, Portability & Error Conditions:** Writes detached CPU tensors atomically via temp file + `os.replace` (`weights_only=True` compatible); `v3` adds `param_groups`, `callbacks_state_dict`, `global_step`, and `training_history` (restored into `payload["restored_history"]`). `load_checkpoint` preserves `v1`/`v2` compatibility (falling back when `param_groups`, `base_lrs`, or `global_step` are absent, and raising `UVMCheckpointError` if `callbacks=` restore is requested on a `v1`/`v2` checkpoint lacking `callbacks_state_dict`), validates task and `architecture_hash`, handles portable `CPU <-> CUDA` model/optimizer/scheduler loads, and raises `UVMDeviceError` on CUDA RNG mismatches unless `allow_partial_cuda_rng_restore=True`. `save_independent_model` refuses `model_id` collisions (`UVMCheckpointError`) and writes `model.pt` (`callbacks=None`, `global_step=None`).

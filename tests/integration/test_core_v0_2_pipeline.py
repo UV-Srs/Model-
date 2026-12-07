@@ -311,7 +311,8 @@ def test_trainer_epoch_vs_batch_scheduler_lr_recording() -> None:
     batches = _make_16x16_quadrant_batches(samples_per_class=6, batch_size=12, seed=41)
     assert len(batches) == 2
 
-    # 1. Batch-stepped: EpochMetrics.learning_rate reflects final post-batch LR for that epoch
+    # 1. Batch-stepped: EpochMetrics.learning_rate reflects the pre-step LR entering that epoch,
+    # matching BatchMetrics.learning_rate's pre-step convention and epoch-stepped telemetry.
     model_b = _ResidualClassifier(norm="batchnorm")
     opt_b = Adam(model_b.parameters(), lr=0.08)
     sched_b = ExponentialLR(opt_b, gamma=0.5)
@@ -330,9 +331,10 @@ def test_trainer_epoch_vs_batch_scheduler_lr_recording() -> None:
     epoch_recs_b = [r["lr"] for r in lr_mon_b.records if r["boundary"] == "epoch"]
     # Batch LRs used: epoch 1 -> [0.08, 0.04], epoch 2 -> [0.02, 0.01]
     assert batch_recs == pytest.approx([0.08, 0.04, 0.02, 0.01])
-    # Post-batch LR captured at end of epochs 1 & 2: [0.02, 0.005]
-    assert [row.learning_rate for row in hist_b] == pytest.approx([0.02, 0.005])
-    assert epoch_recs_b == pytest.approx([0.02, 0.005])
+    # Epoch entry LR for epochs 1 & 2: [0.08, 0.02]; post-epoch optimizer LR is 0.005
+    assert [row.learning_rate for row in hist_b] == pytest.approx([0.08, 0.02])
+    assert epoch_recs_b == pytest.approx([0.08, 0.02])
+    assert opt_b.get_lr() == pytest.approx(0.005)
 
     # 2. Epoch-stepped: EpochMetrics.learning_rate preserves LR used DURING that epoch
     model_e = _ResidualClassifier(norm="batchnorm")

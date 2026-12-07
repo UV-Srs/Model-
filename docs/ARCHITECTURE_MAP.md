@@ -1,7 +1,7 @@
 # UVM — Architecture Map
 
-**Applies To:** `UVM Core v0.1` (`v0.1.0`) and Long-Term Ecosystem Evolution  
-**Status:** Synchronized with repository commit state (`v0.1.0`)
+**Applies To:** `UVM Core Training Infrastructure Extensions` (`core-training`) and Long-Term Ecosystem Evolution
+**Status:** Synchronized with repository branch `core-training`
 
 ---
 
@@ -11,19 +11,22 @@ UVM separates foundational runtime contracts, stateless mathematical kernels, st
 
 ```mermaid
 flowchart TB
-    subgraph Implemented["Implemented in UVM Core v0.1 (v0.1.0)"]
-        EX["examples/train_mnist_cnn.py"] --> ARCH["uvm.architectures (UVMMnistCNN)"]
+    subgraph Implemented["Implemented Subsystems (core-training)"]
+        EX["examples/* (MNIST, Core v0.2, GPU Foundation)"] --> ARCH["uvm.architectures (UVMMnistCNN, UVMBackbone, UVMPANNeck)"]
         EX --> DATA["uvm.data (IDX & Synthetic)"]
-        EX --> TRAIN["uvm.training (SGD, Adam, Trainer, Checkpoint)"]
+        EX --> TRAIN["uvm.training (SGD, Adam, AdamW, Schedulers, Callbacks, Trainer, v3 Checkpoints)"]
         EX --> EVAL["uvm.evaluation (evaluate_classifier)"]
 
-        TRAIN --> EVAL
-        TRAIN --> LAYERS["uvm.layers (Linear, Conv2d, ReLU, MaxPool2d, Flatten, Sequential, CrossEntropyLoss, init)"]
+        TRAIN -. "legacy default (task=None)" .-> EVAL
+        TRAIN -. "legacy default (task=None)" .-> LAYERS["uvm.layers (Linear, Conv2d, Norm, Blocks, Shape, Losses, init)"]
+        TRAIN --> CORE["uvm.core (UVMModule, UVMParameter, device, seed, contracts, sampling, exceptions, identity)"]
         EVAL --> LAYERS
+        EVAL --> CORE
         ARCH --> LAYERS
+        ARCH --> CORE
 
-        LAYERS --> OPS["uvm.ops (linear, conv2d, relu, max_pool2d, flatten, log_softmax, cross_entropy_loss)"]
-        LAYERS --> CORE["uvm.core (UVMModule, UVMParameter, device, seed, exceptions, identity)"]
+        LAYERS --> OPS["uvm.ops (linear, conv2d, activations, norm, pool, shape, losses)"]
+        LAYERS --> CORE
         OPS --> CORE
         DATA --> CORE
     end
@@ -43,16 +46,16 @@ flowchart TB
 
 ## 2. Subsystem Responsibilities
 
-### Implemented Subsystems (`v0.1.0`)
+### Implemented Subsystems (`core-training`)
 
 | Package | Responsibility | Owns | Does NOT Own |
 | :--- | :--- | :--- | :--- |
-| `uvm.core` | Runtime foundation | `UVMModule`, `UVMParameter`, device resolution, seeding, `UVMError` hierarchy, `model_id` generation | Neural math, training loops, dataset I/O |
-| `uvm.ops` | Stateless differentiable math | `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `log_softmax`, `cross_entropy_loss`, `assert_finite` | Parameter storage, state mutation, optimizers |
-| `uvm.layers` | Stateful network modules & init | `Linear`, `Conv2d`, `ReLU`, `MaxPool2d`, `Flatten`, `Sequential`, `CrossEntropyLoss`, `init.*` | Training loop, optimizer state, dataset loading |
-| `uvm.architectures` | Model compositions | `UVMMnistCNN` (custom CNN built from UVM layers) | Loss computation, optimization, file serialization |
+| `uvm.core` | Runtime foundation | `UVMModule`, `UVMParameter`, device resolution (`move_batch_to_device`), seeding, `TrainableTaskProtocol`/`TaskStepResult`/`TaskEvalResult` (`contracts.py`), `DeterministicEpochSampler` (`sampling.py`), `UVMError` hierarchy, `model_id` generation | Neural math, training loops, dataset I/O |
+| `uvm.ops` | Stateless differentiable math | `linear`, `conv2d`, `relu`, `leaky_relu`, `silu`, `gelu`, `batch_norm2d`, `layer_norm`, `max_pool2d`, `flatten`, `upsample_nearest2d`, `log_softmax`, `cross_entropy_loss` | Parameter storage, state mutation, optimizers |
+| `uvm.layers` | Stateful network modules & init | `Linear`, `Conv2d`, activations, `BatchNorm2d`, `LayerNorm`, `ResidualBlock`, `ConvBNAct`, `SPPContext`, `MaxPool2d`, `Flatten`, `UpsampleNearest2d`, `Sequential`, `CrossEntropyLoss`, `init.*` | Training loop, optimizer state, dataset loading |
+| `uvm.architectures` | Model compositions | `UVMMnistCNN`, `UVMBackbone` (with registry & complexity report), `UVMPANNeck` | Loss computation, optimization, file serialization |
 | `uvm.data` | Dataset parsing & test data | MNIST IDX3/IDX1 binary parsing, synthetic 28x28 batch generation | Model forward pass, metrics, checkpointing |
-| `uvm.training` | Optimization, training, checkpoints | `Optimizer`, `SGD`, `Adam`, `Trainer`, `train_one_epoch`, atomic checkpoint & independent bundle saving | Model architecture definition, dataset parsing |
+| `uvm.training` | Optimization, training, checkpoints | `Optimizer` (`param_groups`), `SGD`, `Adam`, `AdamW`, `LRScheduler` / `WarmupLRScheduler`, `clip_grad_*`, `TrainingHistory`, two-phase `CallbackList` / `Callbacks`, `Trainer`, `train_one_epoch`, atomic `v1`/`v2`/`v3` checkpoint & independent bundle saving | Model architecture definition, dataset parsing |
 | `uvm.evaluation` | Held-out evaluation | `evaluate_classifier`, `EvaluationResult` (loss, accuracy, per-class accuracy) | Weight updates, gradient computation |
 
 ### Reserved Directories (Scheduled for Future Milestones)
@@ -65,19 +68,19 @@ flowchart TB
 
 ---
 
-## 3. UVM vs. PyTorch Engine Boundary (`v0.1.0`)
+## 3. UVM vs. PyTorch Engine Boundary
 
 | Component | UVM Implementation | PyTorch Primitive Usage |
 | :--- | :--- | :--- |
 | Module & Parameter Tree | `UVMModule`, `UVMParameter`, buffer tracking, `state_dict` | Not subclassed (`torch.nn.Module` / `Parameter` rejected) |
 | Linear & Conv2d | `uvm.ops.linear` (`matmul`), `uvm.ops.conv2d` (`Tensor.unfold` + grouped `matmul`) | Tensor storage & low-level BLAS/CUDA kernels (`torch.nn.Conv2d` / `Linear` not used) |
-| Pooling & Activations | `uvm.ops.max_pool2d` (`Tensor.unfold` + `max`), `uvm.ops.relu` (`clamp_min`) | Tensor elementwise/reduction ops |
-| Losses & Optimizers | Log-sum-exp `cross_entropy_loss`, explicit `SGD` & `Adam` state & updates | `torch.optim` and `torch.nn` losses not used |
-| Gradients | Parameter tracking, `zero_grad`, finite checks | `torch.autograd` graph & `.backward()` (`v0.1.0` initial engine) |
+| Pooling, Norm & Activations | `uvm.ops.max_pool2d`, `upsample_nearest2d`, `batch_norm2d`, `layer_norm`, activation ops | Tensor elementwise/reduction ops (`torch.nn.*` modules/functional not used) |
+| Losses, Optimizers & Schedulers | Log-sum-exp `cross_entropy_loss`, explicit `Optimizer` (`param_groups`), `SGD`, `Adam`, decoupled `AdamW`, `LRScheduler` / `WarmupLRScheduler` | `torch.optim` and `torch.nn` losses/schedulers not used |
+| Gradients | Parameter tracking, `zero_grad`, clipping, accumulation, finite checks | `torch.autograd` graph & `.backward()` (initial autograd engine) |
 
 ---
 
 ## 4. Long-Term Independent Engine Evolution
 
-See [ENGINE_EVOLUTION_ROADMAP.md](ENGINE_EVOLUTION_ROADMAP.md) for the complete 8-engine architecture blueprint (Tensor, Autograd, Computational Graph, Neural Execution, Optimization, Training, Architecture, and Deployment engines). None of the custom autograd or custom IR engines are implemented in `v0.1.0`.
+See [ENGINE_EVOLUTION_ROADMAP.md](ENGINE_EVOLUTION_ROADMAP.md) for the complete 8-engine architecture blueprint (Tensor, Autograd, Computational Graph, Neural Execution, Optimization, Training, Architecture, and Deployment engines). None of the custom autograd or custom IR engines are currently implemented.
 
