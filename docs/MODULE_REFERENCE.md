@@ -1,4 +1,4 @@
-# UVM — Module Reference (`UVM Core v0.2` — `uvm/core2`)
+# UVM — Module Reference (`UVM Core v0.2` — `v0.2.0`)
 
 This document describes **only implemented modules** present in `UVM Core v0.2`. All neural engine operations execute on PyTorch tensors and `torch.autograd` (no custom UVM tensor engine or custom autograd engine exists yet).
 

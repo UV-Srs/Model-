@@ -1,6 +1,6 @@
 # UVM (Universal Vision Model) — System Architecture
 
-**Document Status:** Updated for `UVM Core v0.2` (`uvm/core2` — CPU Validated, CUDA Pending)  
+**Document Status:** Updated for `UVM Core v0.2` (`v0.2.0` on `main` — CPU & Tesla T4 Validated at `f505324`)  
 **Project:** UVM — Universal Vision Model Ecosystem  
 **Target Runtime:** Python 3.11+ / PyTorch Tensor & Autograd Backend (CPU and compatible CUDA)
 
