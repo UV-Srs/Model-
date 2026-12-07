@@ -1,11 +1,11 @@
 # UVM — Verified Dependency Graph
 
-**Applies To:** `UVM Core Training Extensions` (`core-training`)  
+**Applies To:** `UVM Core Training Extensions` (`core-training`)
 **Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py` plus `tests/integration/test_trainer_accumulation_and_resume.py` and `test_backbone_architecture_boundaries.py`.
 
 ---
 
-## 1. Verified Internal Package DAG (`v0.1.0`)
+## 1. Verified Internal Package DAG
 
 ```mermaid
 flowchart TD
@@ -25,7 +25,6 @@ flowchart TD
     TRAIN -. "legacy default (task=None)" .-> LAYERS
 
     EVAL --> LAYERS
-    EVAL --> OPS
     EVAL --> CORE
 
     LAYERS --> OPS
@@ -105,7 +104,7 @@ flowchart TD
 
 ## 3. External Dependency Classification (`pyproject.toml`)
 
-| Category | Packages | Purpose | Active in `v0.1.0`? |
+| Category | Packages | Purpose | Active Currently? |
 | :--- | :--- | :--- | :--- |
 | **Core Runtime** | `torch==2.15.0`, `numpy==2.2.6` | Tensor memory, hardware dispatch, autograd (`torch`); binary/array interop (`numpy`) | Yes (`torch 2.15.0+cpu`, `numpy 2.2.6`) |
 | **Dev & QA (`[dev]`)** | `pytest==9.2.0`, `ruff>=0.8.0`, `mypy>=1.13.0` | Automated testing, PEP 8/lint checks, strict static typing | Yes (`pytest 9.2.0`, `ruff 0.17.6`, `mypy 2.4.1`) |
