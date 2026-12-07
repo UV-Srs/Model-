@@ -80,6 +80,7 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 | `flatten` | `(x: (*), start_dim=1, end_dim=-1) -> (*)` | Contiguous dimension flattening (`ndim >= 1`) | `UVMConfigError`, `UVMShapeError` |
 | `log_softmax` | `(logits: (*), dim=-1) -> (*)` | Log-sum-exp stabilized $(z_i - m) - \log \sum_k \exp(z_k - m)$ | `UVMConfigError`, `UVMShapeError`, `UVMNumericalError` |
 | `cross_entropy_loss` | `(logits: (N, C), targets: (N,), reduction="mean") -> scalar \| (N,)` | $-\text{log\_softmax}(z)_{y_n}$ reduced over batch | `UVMConfigError`, `UVMShapeError`, `UVMDataValidationError`, `UVMNumericalError` |
+| `upsample_nearest2d` | `(x: (N, C, H, W), scale_factor: int \| tuple[int, int]=2) -> (N, C, H*sh, W*sw)` | Pure-tensor nearest-neighbor upsampling via `repeat_interleave` | `UVMConfigError`, `UVMShapeError` |
 | `assert_finite` | `(tensor: (*), name="tensor") -> (*)` | Asserts `torch.all(torch.isfinite(tensor))` | `UVMNumericalError` |
 
 **Known Limitations (`uvm.ops`):**
@@ -96,7 +97,8 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 - **`ReLU()`, `LeakyReLU(negative_slope=0.01)`, `SiLU()`, `GELU()` & `build_activation` (`uvm/layers/activations.py`):** Stateless activation `UVMModule`s wrapping `uvm.ops.activations`.
 - **`BatchNorm2d(num_features, eps=1e-5, momentum=0.1, affine=True, track_running_stats=True, ...)` & `LayerNorm(normalized_shape, eps=1e-5, elementwise_affine=True, bias=True, ...)` (`uvm/layers/normalization.py`):** Normalization modules built on `UVMModule` and `UVMParameter`.
 - **`ResidualBlock(in_channels, out_channels, stride=1, ...)` (`uvm/layers/blocks.py`):** Two-conv residual block supporting identity and projection shortcuts, configurable norm/activation, `residual_scale`, and `zero_init_residual`.
-- **`Flatten(start_dim=1, end_dim=-1)` (`uvm/layers/shape.py`) & `MaxPool2d(kernel_size, stride=None, padding=0)` (`uvm/layers/pooling.py`):** Separated into domain modules matching `uvm.ops` and re-exported by `uvm.layers`.
+- **`ConvBNAct(...)` & `SPPContext(...)` (`uvm/layers/blocks.py`):** Composable `Conv2d -> Norm -> Activation` building block (`bias=None` auto-disables conv bias when normalized) and multi-scale Spatial Pyramid Pooling context block (`1x1` reduction, three sequential `MaxPool2d`, concatenation, `1x1` fusion).
+- **`Flatten(start_dim=1, end_dim=-1)` & `UpsampleNearest2d(scale_factor=2)` (`uvm/layers/shape.py`):** Pure-tensor shape ops separated from `MaxPool2d` (`uvm/layers/pooling.py`) and re-exported by `uvm.layers`.
 - **`Sequential(*modules)`:** Ordered `UVMModule` container supporting `len()`, iteration, integer indexing, and sequential `forward()`.
 - **`CrossEntropyLoss(reduction="mean")`:** `UVMModule` wrapper around `uvm.ops.cross_entropy_loss`.
 
@@ -114,6 +116,12 @@ All functions in `uvm.ops` are stateless, validate types/shapes/devices upfront,
 - **Architecture:** `Conv2d(1->C, 3x3, p=1) -> ReLU -> MaxPool2d(2) -> Conv2d(C->2C, 3x3, p=1) -> ReLU -> MaxPool2d(2) -> Flatten -> Linear(2C*7*7->H) -> ReLU -> Linear(H->num_classes)`.
 - **Shapes:** `(N, in_channels, 28, 28) -> (N, num_classes)`. Rejects non-28x28 inputs with `UVMShapeError`.
 - **Public Methods:** `forward(x)`, `architecture_config() -> dict[str, Any]`.
+
+### `uvm/architectures/backbone.py` & `uvm/architectures/neck.py` (`UVMBackbone`, `UVMPANNeck`)
+- **Purpose:** Task-agnostic multi-scale residual CNN backbone (`C2`–`C5` at strides `4/8/16/32`) and bidirectional Top-Down + Bottom-Up Path-Augmented FPN neck (`P3`–`P5` at strides `8/16/32`) built exclusively from UVM primitives.
+- **Presets (`BACKBONE_PRESETS`):** `micro`, `nano`, `small` (`3,966,744` backbone / `1,696,000` neck trainable params), and `base`.
+- **Public Interfaces:** `UVMBackboneConfig`, `UVMBackbone` (including `out_feature_names`, `out_channels`, `out_strides`, `complexity_report(input_shape)` -> `BackboneComplexityReport`), `BackboneRegistry`, `BACKBONE_REGISTRY`, `build_backbone(...)`, `UVMPANNeckConfig`, `UVMPANNeck`.
+- **Error Conditions:** Raises `UVMShapeError` on non-4D inputs, channel mismatches, spatial dims `< min_input_size` or non-divisible by `32`, or non-2x neck feature pyramids; raises `UVMConfigError` on invalid presets/stages/out_indices.
 
 ### `uvm/data/mnist.py` & `uvm/data/synthetic.py`
 - **Public Interfaces:** Real IDX parsing (`load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset(dataset_dir)` in `uvm/data/mnist.py`) separated from deterministic offline pattern generation (`make_synthetic_digit_batches(...)` in `uvm/data/synthetic.py`), both re-exported from `uvm.data`.

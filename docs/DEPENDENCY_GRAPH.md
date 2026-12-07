@@ -1,7 +1,7 @@
 # UVM — Verified Dependency Graph
 
-**Applies To:** `UVM Core v0.2` (`uvm/core2`)  
-**Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py`.
+**Applies To:** `UVM Backbone v0.1` (`uvm/backbone-0.1`)  
+**Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py` plus `tests/integration/test_backbone_architecture_boundaries.py`.
 
 ---
 
@@ -66,6 +66,8 @@ flowchart TD
   - `losses.py` -> `uvm.core.*`, `uvm.ops.losses`
 - `uvm.architectures`:
   - `mnist_cnn.py` -> `uvm.core.*`, `uvm.layers`
+  - `backbone.py` -> `uvm.core.*`, `uvm.layers`
+  - `neck.py` -> `uvm.core.*`, `uvm.layers`, `uvm.architectures.backbone` (`UVMBackbone`, `UVMBackboneConfig`)
 - `uvm.data`:
   - `mnist.py` -> `uvm.core.exceptions` (`numpy`, `torch`)
   - `synthetic.py` -> `uvm.core.exceptions`, `uvm.core.reproducibility` (`torch`)
@@ -88,7 +90,7 @@ flowchart TD
 1. `uvm.core` never imports from any sibling or higher `uvm.*` package.
 2. `uvm.ops` imports only from `uvm.core` (and internal `uvm.ops._validation`).
 3. `uvm.layers` imports only from `uvm.core` and `uvm.ops` (never `uvm.architectures`, `uvm.training`, or `uvm.evaluation`).
-4. `uvm.architectures` imports only from `uvm.core` and `uvm.layers` (never `uvm.training`, `uvm.evaluation`, or `uvm.data`).
+4. `uvm.architectures` imports only from `uvm.core` and `uvm.layers` (never `uvm.tasks`, `uvm.training`, `uvm.evaluation`, or `uvm.data`).
 5. `uvm.evaluation` never imports from `uvm.training`.
 6. **Zero circular imports** exist across the codebase.
 

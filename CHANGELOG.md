@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Milestone: UVM Backbone v0.1 (`uvm/backbone-0.1` — Awaiting Owner Review):**
+  - **Ops & Layers (`uvm.ops.shape`, `uvm.layers.shape`, `uvm.layers.blocks`):** Added pure-tensor `upsample_nearest2d` / `UpsampleNearest2d` (using `repeat_interleave` without `torch.nn.functional.interpolate`), `ConvBNAct`, and `SPPContext`.
+  - **Multi-Scale Backbone & Neck (`uvm.architectures.backbone`, `uvm.architectures.neck`):** Implemented task-agnostic `UVMBackbone`, `UVMBackboneConfig`, `BACKBONE_PRESETS` (`micro`, `nano`, `small`, `base`), `BackboneRegistry` / `BACKBONE_REGISTRY`, `build_backbone`, `BackboneComplexityReport` (`UVMBackbone.complexity_report()`), `UVMPANNeckConfig`, and `UVMPANNeck` (`P3`–`P5` bidirectional top-down/bottom-up fusion).
+  - **Tests & Docs:** Added unit, `float64` `gradcheck`, registry/complexity-parity, multi-class convergence, and AST dependency-DAG boundary tests (`tests/unit/test_upsample_convbnact_spp.py`, `test_backbone_and_neck.py`, `test_backbone_registry_and_complexity.py`, `tests/gradients/test_gradcheck_backbone_layers.py`, `tests/integration/test_backbone_architecture_boundaries.py`, `tests/convergence/test_backbone_multiclass_convergence.py`), plus [docs/MODULE_REFERENCE.md](docs/MODULE_REFERENCE.md) and [docs/DEPENDENCY_GRAPH.md](docs/DEPENDENCY_GRAPH.md) updates.
+
 ---
 
 ## [0.2.0] - 2026-12-06 — Milestone: UVM Core v0.2

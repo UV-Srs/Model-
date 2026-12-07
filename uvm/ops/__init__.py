@@ -9,7 +9,7 @@ from uvm.ops.linear import linear
 from uvm.ops.losses import cross_entropy_loss, log_softmax
 from uvm.ops.normalization import batch_norm2d, layer_norm
 from uvm.ops.pooling import max_pool2d
-from uvm.ops.shape import flatten
+from uvm.ops.shape import flatten, upsample_nearest2d
 
 __all__ = [
     "assert_finite",
@@ -25,4 +25,5 @@ __all__ = [
     "max_pool2d",
     "relu",
     "silu",
+    "upsample_nearest2d",
 ]
