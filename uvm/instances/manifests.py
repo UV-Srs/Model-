@@ -15,6 +15,8 @@ Public Interfaces:
     - ``LatestEvaluationPointer``
     - ``EvaluationRecordView``
     - ``FailureStage``
+    - ``CompactionStatus``
+    - ``CompactionReport``
     - ``PublicationOutcome``
     - ``UVMPublicationError``
     - ``select_best_candidate``
@@ -69,6 +71,12 @@ FailureStage = Literal[
     "pre_promotion",
     "post_promotion_pre_pointer",
     "pointer_dir_flush",
+]
+CompactionStatus = Literal[
+    "not_requested",
+    "succeeded",
+    "skipped_frozen",
+    "failed",
 ]
 
 
@@ -572,6 +580,41 @@ class CommittedSnapshotPointer:
         object.__setattr__(self, "best_checkpoint_relpath", best_rel)
         object.__setattr__(self, "updated_at_utc", ts)
 
+    def with_pruned_history(
+        self,
+        removed_ids: AbstractSet[int],
+    ) -> CommittedSnapshotPointer:
+        """Return an updated pointer excluding ``removed_ids`` from ``committed_history``.
+
+        If ``best_generation_id`` is among ``removed_ids`` (e.g., explicit compaction with
+        ``keep_best=False``), clears best-generation fields atomically alongside history pruning.
+        ``committed_generation_id`` can never be pruned.
+        """
+        if self.committed_generation_id in removed_ids:
+            raise UVMCheckpointError(
+                f"Cannot prune active committed_generation_id {self.committed_generation_id}."
+            )
+        remaining_history = tuple(
+            gid for gid in self.committed_history if gid not in removed_ids
+        )
+        clear_best = (
+            self.best_generation_id is not None and self.best_generation_id in removed_ids
+        )
+        return CommittedSnapshotPointer(
+            format_version=self.format_version,
+            model_id=self.model_id,
+            committed_generation_id=self.committed_generation_id,
+            committed_history=remaining_history,
+            last_checkpoint_relpath=self.last_checkpoint_relpath,
+            best_generation_id=None if clear_best else self.best_generation_id,
+            best_metric_name=self.best_metric_name,
+            best_metric_mode=self.best_metric_mode,
+            best_metric_value=None if clear_best else self.best_metric_value,
+            best_checkpoint_relpath=None if clear_best else self.best_checkpoint_relpath,
+            binding_hashes=self.binding_hashes,
+            updated_at_utc=datetime.now(UTC).isoformat(),
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "format_version": self.format_version,
@@ -869,6 +912,18 @@ def resolve_evaluation_view(
 
 
 @dataclass(frozen=True)
+class CompactionReport:
+    """Structured result of retention-based generation compaction."""
+
+    kept_generations: tuple[int, ...]
+    pruned_generations: tuple[int, ...]
+    preserved_pinned: tuple[int, ...]
+    reaped_pins: tuple[Path, ...]
+    deletions_frozen: bool
+    pointer_updated: bool
+
+
+@dataclass(frozen=True)
 class PublicationOutcome:
     """Structured result of committing a staged generation without exception-text parsing."""
 
@@ -878,6 +933,9 @@ class PublicationOutcome:
     failure_stage: FailureStage
     generation_path: Path | None = None
     error_detail: str | None = None
+    compaction_status: CompactionStatus = "not_requested"
+    compaction_report: CompactionReport | None = None
+    compaction_error: str | None = None
 
 
 class UVMPublicationError(UVMCheckpointError):

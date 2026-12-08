@@ -1,13 +1,14 @@
-"""Independent model instance persistence, locking, workspace, and registry (IMI-2a/2b).
+"""Independent model instance persistence, workspaces, registry, and snapshots (IMI-2a/2b/2c).
 
 Purpose:
     Provide foundational cross-platform atomic filesystem helpers, process-identity
     validation, advisory kernel lock coordination, canonical manifests, independent
-    workspace creation/loading, and derived registry indexing.
+    workspace creation/loading, derived registry indexing, and immutable generation
+    snapshot publication, compaction, and conservative recovery.
 
 Public Interfaces:
-    Locking, identity, workspace, registry, and manifest types from
-    ``identity``, ``locks``, ``manifests``, ``workspace``, and ``registry``.
+    Locking, identity, workspace, registry, snapshot, and manifest types from
+    ``identity``, ``locks``, ``manifests``, ``workspace``, ``registry``, and ``snapshots``.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ from uvm.instances.locks import (
 )
 from uvm.instances.manifests import (
     CommittedSnapshotPointer,
+    CompactionReport,
+    CompactionStatus,
     EvaluationRecord,
     EvaluationRecordView,
     EvaluationRetentionPolicy,
@@ -64,6 +67,17 @@ from uvm.instances.registry import (
     WorkspaceConflictReport,
     WorkspaceRegistry,
 )
+from uvm.instances.snapshots import (
+    RecoveryReport,
+    compact_generations,
+    load_generation_snapshot,
+    parse_generation_dirname,
+    publish_generation_snapshot,
+    read_committed_snapshot,
+    recover_workspace_generations,
+    resolve_committed_generation,
+    verify_generation_snapshot,
+)
 from uvm.instances.workspace import (
     RESERVED_WORKSPACE_SUBDIRS,
     UVMWorkspaceCompatibilityError,
@@ -80,6 +94,8 @@ from uvm.instances.workspace import (
 __all__ = [
     "RESERVED_WORKSPACE_SUBDIRS",
     "CommittedSnapshotPointer",
+    "CompactionReport",
+    "CompactionStatus",
     "EvaluationLockLease",
     "EvaluationRecord",
     "EvaluationRecordView",
@@ -93,6 +109,7 @@ __all__ = [
     "PublicationOutcome",
     "ReaderPinLease",
     "RecoveryLease",
+    "RecoveryReport",
     "RegistryEntry",
     "RegistryLockLease",
     "RegistryReconcileReport",
@@ -122,14 +139,22 @@ __all__ = [
     "acquire_writer_admission",
     "cleanup_stale_staging",
     "commit_staged_generation",
+    "compact_generations",
     "create_workspace",
     "generation_dirname",
+    "load_generation_snapshot",
     "open_workspace",
+    "parse_generation_dirname",
     "probe_pins",
+    "publish_generation_snapshot",
+    "read_committed_snapshot",
+    "recover_workspace_generations",
+    "resolve_committed_generation",
     "resolve_evaluation_view",
     "resolve_workspace_identity",
     "select_best_candidate",
     "try_recovery_admission",
     "validate_workspace",
     "validate_workspace_id",
+    "verify_generation_snapshot",
 ]
