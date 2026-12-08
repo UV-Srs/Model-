@@ -24,6 +24,10 @@ Public Interfaces:
     - ``RecoveryLease``
     - ``StagingLease``
     - ``EvaluationLockLease``
+    - ``EvaluationPinProbeSummary``
+    - ``EvaluationPinLease``
+    - ``EvaluationStagingLease``
+    - ``EvaluationStagingCleanupReport``
     - ``RegistryLockLease``
     - ``acquire_writer_admission``
     - ``acquire_reader_pin``
@@ -33,6 +37,12 @@ Public Interfaces:
     - ``acquire_staging_lease``
     - ``cleanup_stale_staging``
     - ``acquire_evaluation_lock``
+    - ``acquire_evaluation_read_lock``
+    - ``try_acquire_evaluation_lock``
+    - ``acquire_evaluation_pin``
+    - ``probe_evaluation_pins``
+    - ``acquire_evaluation_staging_lease``
+    - ``cleanup_stale_evaluation_staging``
     - ``acquire_registry_lock``
 
 Dependencies:
@@ -60,7 +70,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 if sys.platform == "win32":
     import ctypes
@@ -449,8 +459,38 @@ def _evaluation_lock_path(ws_dir: Path) -> Path:
     return ws_dir / "evaluations" / ".evaluation.lock"
 
 
+def _eval_pins_dir_path(ws_dir: Path) -> Path:
+    return ws_dir / "evaluations" / "pins"
+
+
+def _eval_staging_locks_dir(evaluations_dir: Path) -> Path:
+    return evaluations_dir / ".staging_locks"
+
+
 def _staging_locks_dir(models_root: Path) -> Path:
     return models_root / ".staging_locks"
+
+
+@dataclass(frozen=True)
+class EvaluationPinProbeSummary:
+    """Result of probing evaluation reader pins under exclusive ``L_eval`` lock."""
+
+    live_eval_ids: frozenset[str]
+    live_eval_seqs: frozenset[int]
+    freeze_deletions: bool
+    reaped_pins: tuple[Path, ...]
+    live_pins: tuple[Path, ...]
+    uncertain_pins: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class EvaluationStagingCleanupReport:
+    """Structured report of safe evaluation staging cleanup."""
+
+    removed: tuple[Path, ...]
+    active_skipped: tuple[Path, ...]
+    unowned_preserved: tuple[Path, ...]
+    orphan_locks_removed: tuple[Path, ...]
 
 
 @dataclass(frozen=True)
@@ -690,6 +730,74 @@ class EvaluationLockLease:
         self.release()
 
 
+class EvaluationPinLease:
+    """Persistent evaluation reader pin protecting ``eval_id`` / ``eval_seq`` while open."""
+
+    def __init__(
+        self,
+        ws_dir: Path,
+        pin_path: Path,
+        pin_id: str,
+        eval_seq: int,
+        eval_id: str,
+        handle: _KernelLockHandle,
+    ) -> None:
+        self.ws_dir = ws_dir
+        self.pin_path = pin_path
+        self.pin_id = pin_id
+        self.eval_seq = eval_seq
+        self.eval_id = eval_id
+        self._handle = handle
+        self._closed = False
+
+    def release(self) -> Literal["unlinked", "already_gone", "deferred_permission", "noop"]:
+        """Unlock/close the evaluation pin handle and idempotently unlink its pin file."""
+        if self._closed:
+            return "noop"
+        self._closed = True
+        self._handle.release()
+        return idempotent_unlink(self.pin_path)
+
+    def __enter__(self) -> EvaluationPinLease:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+
+class EvaluationStagingLease:
+    """Lock-before-stage lease owning ``evaluations/records/.tmp_eval_<token>.json``."""
+
+    def __init__(
+        self,
+        evaluations_dir: Path,
+        token: str,
+        lock_path: Path,
+        staging_path: Path,
+        handle: _KernelLockHandle,
+    ) -> None:
+        self.evaluations_dir = evaluations_dir
+        self.token = token
+        self.lock_path = lock_path
+        self.staging_path = staging_path
+        self._handle = handle
+        self._closed = False
+
+    def release(self) -> None:
+        """Unlock/close staging lock and unlink its lock file."""
+        if self._closed:
+            return
+        self._closed = True
+        self._handle.release()
+        idempotent_unlink(self.lock_path)
+
+    def __enter__(self) -> EvaluationStagingLease:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+
 class RegistryLockLease:
     """Disjoint exclusive lock on ``<models_root>/.registry.lock``."""
 
@@ -874,6 +982,9 @@ def acquire_reader_pin(
             l2.release()
 
 
+_PinValueT = TypeVar("_PinValueT")
+
+
 def _parse_pin_generation_id(pin_path: Path) -> int | None:
     try:
         data = read_json_file(pin_path, label="reader pin metadata")
@@ -887,18 +998,30 @@ def _parse_pin_generation_id(pin_path: Path) -> int | None:
     return raw_gen
 
 
-def probe_pins(pins_dir: Path) -> PinProbeSummary:
-    """Probe all pins under exclusive Level 2 lock, preserving on any uncertainty."""
-    if not pins_dir.exists():
-        return PinProbeSummary(
-            live_generation_ids=frozenset(),
-            freeze_deletions=False,
-            reaped_pins=(),
-            live_pins=(),
-            uncertain_pins=(),
-        )
+def _parse_eval_pin_identity(pin_path: Path) -> tuple[int, str] | None:
+    try:
+        data = read_json_file(pin_path, label="evaluation pin metadata")
+    except UVMCheckpointError:
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    raw_seq = data.get("eval_seq")
+    raw_id = data.get("eval_id")
+    if isinstance(raw_seq, bool) or not isinstance(raw_seq, int) or raw_seq <= 0:
+        return None
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        return None
+    return (raw_seq, raw_id)
 
-    live_gens: set[int] = set()
+
+def _scan_lock_pins(
+    pins_dir: Path,
+    parse_metadata_fn: Callable[[Path], _PinValueT | None],
+) -> tuple[list[_PinValueT], bool, tuple[Path, ...], tuple[Path, ...], tuple[Path, ...]]:
+    if not pins_dir.exists():
+        return [], False, (), (), ()
+
+    live_values: list[_PinValueT] = []
     reaped: list[Path] = []
     live: list[Path] = []
     uncertain: list[Path] = []
@@ -907,16 +1030,10 @@ def probe_pins(pins_dir: Path) -> PinProbeSummary:
     try:
         entries = sorted(pins_dir.iterdir(), key=lambda p: p.name)
     except OSError:
-        return PinProbeSummary(
-            live_generation_ids=frozenset(),
-            freeze_deletions=True,
-            reaped_pins=(),
-            live_pins=(),
-            uncertain_pins=(),
-        )
+        return [], True, (), (), ()
 
     for entry in entries:
-        if not entry.is_file():
+        if entry.is_symlink() or not entry.is_file():
             freeze_deletions = True
             uncertain.append(entry)
             continue
@@ -928,11 +1045,11 @@ def probe_pins(pins_dir: Path) -> PinProbeSummary:
             continue
         if status == _TryLockStatus.CONTENDED:
             live.append(entry)
-            gen_id = _parse_pin_generation_id(entry)
-            if gen_id is None:
+            parsed = parse_metadata_fn(entry)
+            if parsed is None:
                 freeze_deletions = True
             else:
-                live_gens.add(gen_id)
+                live_values.append(parsed)
             continue
         if status == _TryLockStatus.UNCERTAIN or handle is None:
             freeze_deletions = True
@@ -950,12 +1067,35 @@ def probe_pins(pins_dir: Path) -> PinProbeSummary:
             freeze_deletions = True
             uncertain.append(entry)
 
+    return live_values, freeze_deletions, tuple(reaped), tuple(live), tuple(uncertain)
+
+
+def probe_pins(pins_dir: Path) -> PinProbeSummary:
+    """Probe all pins under exclusive Level 2 lock, preserving on any uncertainty."""
+    live_gens, freeze, reaped, live, uncertain = _scan_lock_pins(
+        pins_dir, _parse_pin_generation_id
+    )
     return PinProbeSummary(
         live_generation_ids=frozenset(live_gens),
-        freeze_deletions=freeze_deletions,
-        reaped_pins=tuple(reaped),
-        live_pins=tuple(live),
-        uncertain_pins=tuple(uncertain),
+        freeze_deletions=freeze,
+        reaped_pins=reaped,
+        live_pins=live,
+        uncertain_pins=uncertain,
+    )
+
+
+def probe_evaluation_pins(eval_pins_dir: Path) -> EvaluationPinProbeSummary:
+    """Probe all evaluation reader pins under exclusive ``L_eval``, freezing on uncertainty."""
+    live_pairs, freeze, reaped, live, uncertain = _scan_lock_pins(
+        eval_pins_dir, _parse_eval_pin_identity
+    )
+    return EvaluationPinProbeSummary(
+        live_eval_ids=frozenset(eid for _, eid in live_pairs),
+        live_eval_seqs=frozenset(seq for seq, _ in live_pairs),
+        freeze_deletions=freeze,
+        reaped_pins=reaped,
+        live_pins=live,
+        uncertain_pins=uncertain,
     )
 
 
@@ -1137,6 +1277,7 @@ def cleanup_stale_staging(models_root: Path) -> StagingCleanupReport:
 def acquire_evaluation_lock(
     ws_dir: Path,
     *,
+    purpose: str = "record_evaluation",
     timeout_seconds: float = 5.0,
 ) -> EvaluationLockLease:
     """Acquire leaf exclusive lock ``<ws>/evaluations/.evaluation.lock``."""
@@ -1148,11 +1289,189 @@ def acquire_evaluation_lock(
         description="evaluation publication lock",
     )
     try:
-        handle.write_metadata(_build_lock_metadata("record_evaluation"))
+        handle.write_metadata(_build_lock_metadata(purpose))
     except Exception:
         handle.release()
         raise
     return EvaluationLockLease(ws_dir, handle)
+
+
+def acquire_evaluation_read_lock(
+    ws_dir: Path,
+    *,
+    timeout_seconds: float = 5.0,
+) -> EvaluationLockLease:
+    """Acquire shared read gate on ``<ws>/evaluations/.evaluation.lock`` (``L_eval(SH)``)."""
+    lock_path = _evaluation_lock_path(ws_dir)
+    handle = _acquire_with_backoff(
+        lock_path,
+        exclusive=False,
+        timeout_seconds=timeout_seconds,
+        description="evaluation shared read gate",
+    )
+    return EvaluationLockLease(ws_dir, handle)
+
+
+def try_acquire_evaluation_lock(
+    ws_dir: Path,
+    *,
+    purpose: str = "recover_evaluations",
+) -> EvaluationLockLease | None:
+    """Try non-blocking exclusive ``<ws>/evaluations/.evaluation.lock``, returning None if busy."""
+    lock_path = _evaluation_lock_path(ws_dir)
+    status, handle, _ = _try_open_and_lock(lock_path, exclusive=True, mode="open_always")
+    if status != _TryLockStatus.ACQUIRED or handle is None:
+        return None
+    try:
+        handle.write_metadata(_build_lock_metadata(purpose))
+    except Exception:
+        handle.release()
+        raise
+    return EvaluationLockLease(ws_dir, handle)
+
+
+def acquire_evaluation_pin(
+    ws_dir: Path,
+    *,
+    resolve_record_fn: Callable[[], tuple[int, str]],
+    timeout_seconds: float = 5.0,
+) -> EvaluationPinLease:
+    """Acquire ``L_eval(SH)`` read gate, resolve record, and establish an L_eval reader pin."""
+    pins_dir = _eval_pins_dir_path(ws_dir)
+    pins_dir.mkdir(parents=True, exist_ok=True)
+    with acquire_evaluation_read_lock(ws_dir, timeout_seconds=timeout_seconds):
+        eval_seq, eval_id = resolve_record_fn()
+        if isinstance(eval_seq, bool) or not isinstance(eval_seq, int) or eval_seq <= 0:
+            raise UVMConfigError(f"eval_seq must be positive int, got {eval_seq!r}.")
+        if not isinstance(eval_id, str) or not eval_id.strip():
+            raise UVMConfigError(f"eval_id must be a non-empty string, got {eval_id!r}.")
+
+        pin_id = uuid.uuid4().hex
+        pin_path = pins_dir / f"epin_{pin_id}.pin"
+        status, pin_handle, err = _try_open_and_lock(
+            pin_path, exclusive=True, mode="create_new"
+        )
+        if status != _TryLockStatus.ACQUIRED or pin_handle is None:
+            raise UVMConcurrencyError(
+                f"Failed to lock evaluation pin file {pin_path} (err={err!r}).",
+                lock_path=pin_path,
+            )
+        try:
+            pin_handle.write_metadata(
+                {
+                    "pin_id": pin_id,
+                    "eval_seq": eval_seq,
+                    "eval_id": eval_id,
+                    "owner": current_process_identity().to_dict(),
+                    "created_at_utc": datetime.now(UTC).isoformat(),
+                }
+            )
+        except Exception:
+            pin_handle.release()
+            idempotent_unlink(pin_path)
+            raise
+        return EvaluationPinLease(ws_dir, pin_path, pin_id, eval_seq, eval_id, pin_handle)
+
+
+def acquire_evaluation_staging_lease(
+    evaluations_dir: Path,
+    *,
+    eval_id: str,
+) -> EvaluationStagingLease:
+    """Acquire exclusive staging lock BEFORE creating ``records/.tmp_eval_<token>.json``."""
+    if not isinstance(eval_id, str) or not eval_id.strip():
+        raise UVMConfigError(f"eval_id must be a non-empty string, got {eval_id!r}.")
+    token = f"{eval_id}_{uuid.uuid4().hex[:12]}"
+    locks_dir = _eval_staging_locks_dir(evaluations_dir)
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    records_dir = evaluations_dir / "records"
+    records_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = locks_dir / f"{token}.lock"
+    status, handle, err = _try_open_and_lock(lock_path, exclusive=True, mode="create_new")
+    if status != _TryLockStatus.ACQUIRED or handle is None:
+        raise UVMConcurrencyError(
+            f"Failed creating evaluation staging lock {lock_path} (err={err!r}).",
+            lock_path=lock_path,
+        )
+    staging_path = records_dir / f".tmp_eval_{token}.json"
+    try:
+        handle.write_metadata(
+            _build_lock_metadata("stage_evaluation", extra={"token": token, "eval_id": eval_id})
+        )
+    except Exception:
+        handle.release()
+        idempotent_unlink(lock_path)
+        raise
+    return EvaluationStagingLease(evaluations_dir, token, lock_path, staging_path, handle)
+
+
+def cleanup_stale_evaluation_staging(
+    evaluations_dir: Path,
+) -> EvaluationStagingCleanupReport:
+    """Clean abandoned ``.tmp_eval_<token>.json`` artifacts only when lock ownership is proven."""
+    locks_dir = _eval_staging_locks_dir(evaluations_dir)
+    removed: list[Path] = []
+    active_skipped: list[Path] = []
+    unowned_preserved: list[Path] = []
+    orphan_locks_removed: list[Path] = []
+
+    if not evaluations_dir.exists():
+        return EvaluationStagingCleanupReport((), (), (), ())
+
+    seen_tokens: set[str] = set()
+    scan_dirs = [evaluations_dir / "records", evaluations_dir]
+    for parent in scan_dirs:
+        if not parent.is_dir():
+            continue
+        for entry in sorted(parent.iterdir(), key=lambda p: p.name):
+            if not entry.name.startswith(".tmp_eval_") or not entry.name.endswith(".json"):
+                continue
+            token = entry.name[len(".tmp_eval_") : -len(".json")]
+            seen_tokens.add(token)
+            lock_path = locks_dir / f"{token}.lock"
+            status, handle, _ = _try_open_and_lock(
+                lock_path, exclusive=True, mode="open_existing"
+            )
+            if status in (_TryLockStatus.MISSING, _TryLockStatus.UNCERTAIN):
+                unowned_preserved.append(entry)
+                continue
+            if status == _TryLockStatus.CONTENDED or handle is None:
+                active_skipped.append(entry)
+                continue
+            try:
+                if idempotent_unlink(entry) in ("unlinked", "already_gone"):
+                    removed.append(entry)
+                else:
+                    unowned_preserved.append(entry)
+            finally:
+                handle.release()
+                idempotent_unlink(lock_path)
+
+    if locks_dir.exists():
+        for lock_entry in sorted(locks_dir.iterdir(), key=lambda p: p.name):
+            if lock_entry.is_symlink() or not lock_entry.is_file():
+                continue
+            if not lock_entry.name.endswith(".lock"):
+                continue
+            token = lock_entry.name[: -len(".lock")]
+            tmp_records = evaluations_dir / "records" / f".tmp_eval_{token}.json"
+            tmp_root = evaluations_dir / f".tmp_eval_{token}.json"
+            if token in seen_tokens or tmp_records.exists() or tmp_root.exists():
+                continue
+            status, handle, _ = _try_open_and_lock(
+                lock_entry, exclusive=True, mode="open_existing"
+            )
+            if status == _TryLockStatus.ACQUIRED and handle is not None:
+                handle.release()
+                if idempotent_unlink(lock_entry) == "unlinked":
+                    orphan_locks_removed.append(lock_entry)
+
+    return EvaluationStagingCleanupReport(
+        removed=tuple(removed),
+        active_skipped=tuple(active_skipped),
+        unowned_preserved=tuple(unowned_preserved),
+        orphan_locks_removed=tuple(orphan_locks_removed),
+    )
 
 
 def acquire_registry_lock(

@@ -12,6 +12,7 @@ Public Interfaces:
     - ``try_fsync_dir``
     - ``atomic_replace_file``
     - ``atomic_rename_dir_no_overwrite``
+    - ``atomic_rename_file_no_overwrite``
     - ``write_atomic_bytes``
     - ``write_atomic_json``
     - ``idempotent_unlink``
@@ -262,30 +263,26 @@ if sys.platform != "win32":
 
         return False
 
-    def _posix_cooperative_locked_rename_dir(src_dir: Path, dst_dir: Path) -> None:
-        """Cooperative fallback when kernel RENAME_NOREPLACE is unavailable on a POSIX FS.
-
-        Serializes directory creation under ``dst_dir.parent / '.dir_promote.lock'``
-        across cooperative UVM processes via ``fcntl.flock(LOCK_EX)``. Non-cooperative
-        external processes that create empty ``dst_dir`` without this lock are outside
-        cooperative mutual exclusion when ``renameat2``/``renamex_np`` is unsupported.
-        """
-        lock_path = dst_dir.parent / ".dir_promote.lock"
+    def _posix_cooperative_locked_rename(
+        src: Path, dst: Path, *, lock_filename: str, kind_label: str
+    ) -> None:
+        """Cooperative fallback when kernel non-overwriting rename/link is unavailable."""
+        lock_path = dst.parent / lock_filename
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                if os.path.lexists(dst_dir):
-                    raise UVMCheckpointError(f"Target directory already exists: {dst_dir}")
+                if os.path.lexists(dst):
+                    raise UVMCheckpointError(f"Target {kind_label} already exists: {dst}")
                 try:
-                    os.rename(src_dir, dst_dir)
+                    os.rename(src, dst)
                 except (FileExistsError, OSError) as exc:
                     if getattr(exc, "errno", None) in (errno.EEXIST, errno.ENOTEMPTY):
                         raise UVMCheckpointError(
-                            f"Target directory already exists: {dst_dir}"
+                            f"Target {kind_label} already exists: {dst}"
                         ) from exc
                     raise UVMCheckpointError(
-                        f"Failed to promote directory {src_dir} -> {dst_dir}: {exc}"
+                        f"Failed to promote {kind_label} {src} -> {dst}: {exc}"
                     ) from exc
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
@@ -317,8 +314,57 @@ def atomic_rename_dir_no_overwrite(src_dir: Path, dst_dir: Path) -> bool:
         return try_fsync_dir(dst_dir.parent)
     else:
         if not _posix_try_kernel_rename_no_replace(src_dir, dst_dir):
-            _posix_cooperative_locked_rename_dir(src_dir, dst_dir)
+            _posix_cooperative_locked_rename(
+                src_dir,
+                dst_dir,
+                lock_filename=".dir_promote.lock",
+                kind_label="directory",
+            )
         return try_fsync_dir(dst_dir.parent)
+
+
+def atomic_rename_file_no_overwrite(src_file: Path, dst_file: Path) -> bool:
+    """Atomically promote regular file ``src_file`` to ``dst_file`` without overwriting.
+
+    - Windows: ``os.rename`` fails natively with ``FileExistsError`` when ``dst_file`` exists.
+    - POSIX: uses ``os.link`` + ``idempotent_unlink`` (atomic VFS no-overwrite guarantee),
+      falling back to cooperative locked rename only when hardlinks are unsupported.
+    """
+    if os.path.lexists(dst_file):
+        raise UVMCheckpointError(f"Target file already exists: {dst_file}")
+    if sys.platform == "win32":
+        try:
+            os.rename(src_file, dst_file)
+        except FileExistsError as exc:
+            raise UVMCheckpointError(f"Target file already exists: {dst_file}") from exc
+        except OSError as exc:
+            raise UVMCheckpointError(
+                f"Failed to promote file {src_file} -> {dst_file}: {exc}"
+            ) from exc
+        return try_fsync_dir(dst_file.parent)
+    else:
+        try:
+            os.link(src_file, dst_file)
+        except FileExistsError as exc:
+            raise UVMCheckpointError(f"Target file already exists: {dst_file}") from exc
+        except OSError as exc:
+            if exc.errno not in (
+                errno.EPERM,
+                errno.EXDEV,
+                *_UNSUPPORTED_NOREPLACE_ERRNOS,
+            ):
+                raise UVMCheckpointError(
+                    f"Failed to promote file {src_file} -> {dst_file}: {exc}"
+                ) from exc
+            _posix_cooperative_locked_rename(
+                src_file,
+                dst_file,
+                lock_filename=".file_promote.lock",
+                kind_label="file",
+            )
+            return try_fsync_dir(dst_file.parent)
+        idempotent_unlink(src_file)
+        return try_fsync_dir(dst_file.parent)
 
 
 def _create_unique_temp_fd(parent_dir: Path, prefix: str) -> tuple[int, Path]:

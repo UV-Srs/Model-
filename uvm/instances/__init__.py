@@ -1,18 +1,33 @@
-"""Independent model instance persistence, workspaces, registry, and snapshots (IMI-2a/2b/2c).
+"""Independent model instance persistence, workspaces, registry, snapshots, and evals (IMI-2a..2d).
 
 Purpose:
     Provide foundational cross-platform atomic filesystem helpers, process-identity
     validation, advisory kernel lock coordination, canonical manifests, independent
-    workspace creation/loading, derived registry indexing, and immutable generation
-    snapshot publication, compaction, and conservative recovery.
+    workspace creation/loading, derived registry indexing, immutable generation
+    snapshot lifecycle, and immutable evaluation record persistence/recovery.
 
 Public Interfaces:
-    Locking, identity, workspace, registry, snapshot, and manifest types from
-    ``identity``, ``locks``, ``manifests``, ``workspace``, ``registry``, and ``snapshots``.
+    Locking, identity, workspace, registry, snapshot, evaluation, and manifest types from
+    ``identity``, ``locks``, ``manifests``, ``workspace``, ``registry``, ``snapshots``,
+    and ``evaluations``.
 """
 
 from __future__ import annotations
 
+from uvm.instances.evaluations import (
+    EvaluationCompactionReport,
+    EvaluationRecoveryReport,
+    compact_evaluations,
+    list_evaluation_records,
+    open_evaluation_pin,
+    read_evaluation_record,
+    read_latest_evaluation_pointer,
+    record_evaluation,
+    recover_workspace_evaluations,
+    resolve_latest_evaluation,
+    validate_eval_id,
+    verify_evaluation_record,
+)
 from uvm.instances.identity import (
     WorkspaceIdentity,
     resolve_workspace_identity,
@@ -20,6 +35,10 @@ from uvm.instances.identity import (
 )
 from uvm.instances.locks import (
     EvaluationLockLease,
+    EvaluationPinLease,
+    EvaluationPinProbeSummary,
+    EvaluationStagingCleanupReport,
+    EvaluationStagingLease,
     GenerationLockLease,
     PinProbeSummary,
     ReaderPinLease,
@@ -31,12 +50,18 @@ from uvm.instances.locks import (
     WriterAdmissionLease,
     acquire_compaction_lock,
     acquire_evaluation_lock,
+    acquire_evaluation_pin,
+    acquire_evaluation_read_lock,
+    acquire_evaluation_staging_lease,
     acquire_reader_pin,
     acquire_registry_lock,
     acquire_staging_lease,
     acquire_writer_admission,
+    cleanup_stale_evaluation_staging,
     cleanup_stale_staging,
+    probe_evaluation_pins,
     probe_pins,
+    try_acquire_evaluation_lock,
     try_recovery_admission,
 )
 from uvm.instances.manifests import (
@@ -96,10 +121,16 @@ __all__ = [
     "CommittedSnapshotPointer",
     "CompactionReport",
     "CompactionStatus",
+    "EvaluationCompactionReport",
     "EvaluationLockLease",
+    "EvaluationPinLease",
+    "EvaluationPinProbeSummary",
     "EvaluationRecord",
     "EvaluationRecordView",
+    "EvaluationRecoveryReport",
     "EvaluationRetentionPolicy",
+    "EvaluationStagingCleanupReport",
+    "EvaluationStagingLease",
     "FailureStage",
     "GenerationLockLease",
     "GenerationSnapshotMeta",
@@ -133,28 +164,44 @@ __all__ = [
     "WriterAdmissionLease",
     "acquire_compaction_lock",
     "acquire_evaluation_lock",
+    "acquire_evaluation_pin",
+    "acquire_evaluation_read_lock",
+    "acquire_evaluation_staging_lease",
     "acquire_reader_pin",
     "acquire_registry_lock",
     "acquire_staging_lease",
     "acquire_writer_admission",
+    "cleanup_stale_evaluation_staging",
     "cleanup_stale_staging",
     "commit_staged_generation",
+    "compact_evaluations",
     "compact_generations",
     "create_workspace",
     "generation_dirname",
+    "list_evaluation_records",
     "load_generation_snapshot",
+    "open_evaluation_pin",
     "open_workspace",
     "parse_generation_dirname",
+    "probe_evaluation_pins",
     "probe_pins",
     "publish_generation_snapshot",
     "read_committed_snapshot",
+    "read_evaluation_record",
+    "read_latest_evaluation_pointer",
+    "record_evaluation",
+    "recover_workspace_evaluations",
     "recover_workspace_generations",
     "resolve_committed_generation",
     "resolve_evaluation_view",
+    "resolve_latest_evaluation",
     "resolve_workspace_identity",
     "select_best_candidate",
+    "try_acquire_evaluation_lock",
     "try_recovery_admission",
+    "validate_eval_id",
     "validate_workspace",
     "validate_workspace_id",
+    "verify_evaluation_record",
     "verify_generation_snapshot",
 ]

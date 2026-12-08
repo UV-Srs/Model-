@@ -797,6 +797,20 @@ class EvaluationRecord:
             raise UVMCheckpointError(
                 f"EvaluationRecord must be Mapping, got {type(data).__name__}."
             )
+        allowed = {
+            "format_version",
+            "eval_seq",
+            "eval_id",
+            "model_id",
+            "generation_id",
+            "checkpoint_sha256",
+            "dataset_ref_hash",
+            "metrics",
+            "recorded_at_utc",
+        }
+        unknown = set(data.keys()) - allowed
+        if unknown:
+            raise UVMCheckpointError(f"Unknown keys in EvaluationRecord: {sorted(unknown)!r}.")
         for req in (
             "eval_seq",
             "eval_id",
@@ -835,7 +849,11 @@ class LatestEvaluationPointer:
     def __post_init__(self) -> None:
         validate_positive_int(self.eval_seq, "LatestEvaluationPointer.eval_seq")
         validate_non_empty_str(self.eval_id, "LatestEvaluationPointer.eval_id")
-        validate_non_empty_str(self.record_relpath, "LatestEvaluationPointer.record_relpath")
+        rel = validate_non_empty_str(self.record_relpath, "LatestEvaluationPointer.record_relpath")
+        if "\\" in rel or rel.startswith("/") or ".." in Path(rel).parts:
+            raise UVMCheckpointError(
+                f"LatestEvaluationPointer.record_relpath must be safe relative path, got {rel!r}."
+            )
         validate_positive_int(self.generation_id, "LatestEvaluationPointer.generation_id")
         _validate_sha256(self.checkpoint_sha256, "LatestEvaluationPointer.checkpoint_sha256")
         validate_non_empty_str(self.updated_at_utc, "LatestEvaluationPointer.updated_at_utc")
@@ -855,6 +873,19 @@ class LatestEvaluationPointer:
         if not isinstance(data, Mapping):
             raise UVMCheckpointError(
                 f"LatestEvaluationPointer must be Mapping, got {type(data).__name__}."
+            )
+        allowed = {
+            "eval_seq",
+            "eval_id",
+            "record_relpath",
+            "generation_id",
+            "checkpoint_sha256",
+            "updated_at_utc",
+        }
+        unknown = set(data.keys()) - allowed
+        if unknown:
+            raise UVMCheckpointError(
+                f"Unknown keys in LatestEvaluationPointer: {sorted(unknown)!r}."
             )
         for req in (
             "eval_seq",
