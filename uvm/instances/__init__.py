@@ -1,15 +1,14 @@
-"""Independent model instance persistence, workspaces, registry, snapshots, and evals (IMI-2a..2d).
+"""Independent model instances, workspaces, registry, snapshots, and evals (IMI-2/3).
 
 Purpose:
-    Provide foundational cross-platform atomic filesystem helpers, process-identity
-    validation, advisory kernel lock coordination, canonical manifests, independent
-    workspace creation/loading, derived registry indexing, immutable generation
-    snapshot lifecycle, and immutable evaluation record persistence/recovery.
+    Provide cross-platform atomic filesystem helpers, process-identity validation,
+    advisory kernel locks, manifests, independent workspaces, derived registry
+    indexing, immutable snapshot/evaluation lifecycles, and runtime ``ModelInstance`` /
+    ``ModelInstanceFactory`` / ``InstanceScope`` orchestration.
 
 Public Interfaces:
-    Locking, identity, workspace, registry, snapshot, evaluation, and manifest types from
-    ``identity``, ``locks``, ``manifests``, ``workspace``, ``registry``, ``snapshots``,
-    and ``evaluations``.
+    Locking, identity, workspace, registry, snapshot, evaluation, manifest, scope,
+    and runtime instance types from ``uvm.instances``.
 """
 
 from __future__ import annotations
@@ -27,6 +26,13 @@ from uvm.instances.evaluations import (
     resolve_latest_evaluation,
     validate_eval_id,
     verify_evaluation_record,
+)
+from uvm.instances.factory import (
+    ModelBuilderFn,
+    ModelBuilderRegistry,
+    ModelInstance,
+    ModelInstanceFactory,
+    UVMInstanceCreationError,
 )
 from uvm.instances.identity import (
     WorkspaceIdentity,
@@ -92,6 +98,11 @@ from uvm.instances.registry import (
     WorkspaceConflictReport,
     WorkspaceRegistry,
 )
+from uvm.instances.scope import (
+    InstanceLifecycle,
+    InstanceScope,
+    ScopeCoordinator,
+)
 from uvm.instances.snapshots import (
     RecoveryReport,
     compact_generations,
@@ -134,8 +145,14 @@ __all__ = [
     "FailureStage",
     "GenerationLockLease",
     "GenerationSnapshotMeta",
+    "InstanceLifecycle",
+    "InstanceScope",
     "InvalidWorkspaceReport",
     "LatestEvaluationPointer",
+    "ModelBuilderFn",
+    "ModelBuilderRegistry",
+    "ModelInstance",
+    "ModelInstanceFactory",
     "PinProbeSummary",
     "PublicationOutcome",
     "ReaderPinLease",
@@ -145,9 +162,11 @@ __all__ = [
     "RegistryLockLease",
     "RegistryReconcileReport",
     "RetentionPolicy",
+    "ScopeCoordinator",
     "StagingCleanupReport",
     "StagingLease",
     "UVMConcurrencyError",
+    "UVMInstanceCreationError",
     "UVMPublicationError",
     "UVMRegistryError",
     "UVMWorkspaceCompatibilityError",
