@@ -36,11 +36,10 @@ from typing import Any
 import torch
 
 from uvm.core.contracts import TaskEvalResult, TaskStepResult, TrainableTaskProtocol
-from uvm.core.device import ensure_module_device, move_to_device, resolve_device
+from uvm.core.device import ensure_module_device, resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMDataValidationError
 from uvm.core.module import UVMModule
-from uvm.core.validation import assert_finite
-from uvm.evaluation.evaluator import evaluate_classifier
+from uvm.evaluation.tasks import LegacyClassificationTask
 from uvm.layers.losses import CrossEntropyLoss
 from uvm.training.callbacks import (
     BatchMetrics,
@@ -53,67 +52,7 @@ from uvm.training.history import EpochMetrics, TrainingHistory
 from uvm.training.optimizers import Optimizer
 from uvm.training.schedulers import LRScheduler
 
-
-class _LegacyClassificationTask:
-    """Internal ``TrainableTaskProtocol`` adapter preserving Core v0.2 classification."""
-
-    task_name: str = "classification"
-
-    def __init__(self, criterion: CrossEntropyLoss) -> None:
-        self.criterion = criterion
-
-    def move_batch_to_device(
-        self,
-        batch: tuple[torch.Tensor, torch.Tensor],
-        device: torch.device,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        inputs, targets = batch
-        return (
-            move_to_device(inputs, device),
-            move_to_device(targets, device),
-        )
-
-    def train_step(
-        self,
-        model: UVMModule,
-        batch: tuple[torch.Tensor, torch.Tensor],
-    ) -> TaskStepResult:
-        inputs, targets = batch
-        batch_size = int(targets.shape[0])
-        if batch_size == 0:
-            dummy_loss = torch.zeros((), dtype=torch.float32, device=inputs.device)
-            return TaskStepResult(loss=dummy_loss, batch_size=0, primary_metric=0.0)
-
-        logits = model(inputs)
-        assert_finite(logits, name="train_logits")
-        loss = self.criterion(logits, targets)
-        assert_finite(loss, name="train_loss")
-
-        with torch.no_grad():
-            preds = logits.argmax(dim=1)
-            batch_correct = int((preds == targets).sum().item())
-
-        return TaskStepResult(
-            loss=loss,
-            batch_size=batch_size,
-            primary_metric=batch_correct / batch_size,
-            loss_reduction="mean",
-        )
-
-    def evaluate(
-        self,
-        model: UVMModule,
-        dataloader: Iterable[Any],
-        device: torch.device,
-    ) -> TaskEvalResult:
-        res = evaluate_classifier(model, self.criterion, dataloader, device=device)
-        return TaskEvalResult(
-            loss=res.loss,
-            primary_metric_name="accuracy",
-            primary_metric_value=res.accuracy,
-            metrics={"accuracy": res.accuracy},
-            details=res,
-        )
+_LegacyClassificationTask = LegacyClassificationTask
 
 
 def _scale_accumulated_gradients(

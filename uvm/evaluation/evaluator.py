@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import torch
 
 from uvm.core.device import ensure_module_device, move_to_device
-from uvm.core.exceptions import UVMDataValidationError
+from uvm.core.exceptions import UVMConfigError, UVMDataValidationError, UVMShapeError
 from uvm.core.module import UVMModule
 from uvm.core.validation import assert_finite
 from uvm.layers.losses import CrossEntropyLoss
@@ -44,6 +44,8 @@ def evaluate_classifier(
     criterion: CrossEntropyLoss,
     dataloader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     device: str | torch.device | None = None,
+    *,
+    expected_num_classes: int | None = None,
 ) -> EvaluationResult:
     """Evaluate a classification model over ``dataloader`` without gradient tracking.
 
@@ -60,6 +62,14 @@ def evaluate_classifier(
     Raises:
         UVMDataValidationError: If ``dataloader`` yields zero samples.
     """
+    if expected_num_classes is not None and (
+        isinstance(expected_num_classes, bool)
+        or not isinstance(expected_num_classes, int)
+        or expected_num_classes <= 0
+    ):
+        raise UVMConfigError(
+            f"expected_num_classes must be a positive int or None, got {expected_num_classes!r}."
+        )
     target_device = ensure_module_device(model, device)
     was_training = model.training
     model.eval()
@@ -81,6 +91,13 @@ def evaluate_classifier(
 
                 logits = model(inputs)
                 assert_finite(logits, name="eval_logits")
+                if expected_num_classes is not None and (
+                    logits.ndim != 2 or int(logits.shape[1]) != expected_num_classes
+                ):
+                    raise UVMShapeError(
+                        f"Eval logits shape {tuple(logits.shape)} does not match "
+                        f"expected num_classes={expected_num_classes}."
+                    )
                 loss = criterion(logits, targets)
                 assert_finite(loss, name="eval_loss")
 

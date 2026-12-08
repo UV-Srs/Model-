@@ -39,10 +39,19 @@ import torch
 from uvm.core.exceptions import UVMCheckpointError, UVMConfigError
 from uvm.core.module import UVMModule
 from uvm.core.reproducibility import (
+    ScopedRNGContext,
+    _prepare_global_rng_restore,
     compute_experiment_config_hash,
     normalize_experiment_config,
     set_rng_state,
+    validate_scoped_rng_state_dict,
 )
+from uvm.core.sampling import (
+    DeterministicBatchLoader,
+    DeterministicEpochSampler,
+    validate_sampler_state_dict,
+)
+from uvm.core.specs import BindingHashes
 from uvm.training.history import TrainingHistory
 from uvm.training.optimizers import Optimizer
 from uvm.training.schedulers import LRScheduler
@@ -110,6 +119,81 @@ def _serialize_callbacks_state(callbacks: Any) -> list[dict[str, Any]] | None:
     )
 
 
+def _normalize_instance_binding(
+    binding: BindingHashes | Mapping[str, Any] | None,
+    *,
+    error_cls: type[UVMCheckpointError | UVMConfigError] = UVMCheckpointError,
+) -> BindingHashes | None:
+    if binding is None:
+        return None
+    if isinstance(binding, BindingHashes):
+        return binding
+    if isinstance(binding, Mapping):
+        try:
+            return BindingHashes.from_dict(binding)
+        except UVMConfigError as exc:
+            raise error_cls(f"Invalid checkpoint instance_binding: {exc}") from exc
+    raise error_cls(
+        f"instance_binding must be BindingHashes, Mapping, or None; got {type(binding).__name__}."
+    )
+
+
+def _serialize_scoped_rng_state(
+    scoped_rng_state: ScopedRNGContext | Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    if scoped_rng_state is None:
+        return None
+    if isinstance(scoped_rng_state, ScopedRNGContext):
+        return scoped_rng_state.state_dict()
+    if not isinstance(scoped_rng_state, Mapping):
+        raise UVMConfigError(
+            "scoped_rng_state must be ScopedRNGContext, Mapping, or None; "
+            f"got {type(scoped_rng_state).__name__}."
+        )
+    parsed = validate_scoped_rng_state_dict(scoped_rng_state)
+    py_ver, py_internal, py_gauss = parsed["python_rng_state"]
+    np_raw = parsed["numpy_rng_state"]
+    return {
+        "format_version": 1,
+        "seed": int(parsed["seed"]),
+        "device": str(parsed["device"]),
+        "require_exact_device_rng": bool(parsed["require_exact_device_rng"]),
+        "python_rng_state": (int(py_ver), list(py_internal), py_gauss),
+        "numpy_rng_state": {
+            "bit_generator": "PCG64",
+            "has_uint32": int(np_raw["has_uint32"]),
+            "uinteger": int(np_raw["uinteger"]),
+            "state": {
+                "state": str(int(np_raw["state"]["state"])),
+                "inc": str(int(np_raw["state"]["inc"])),
+            },
+        },
+        "cpu_generator_state": parsed["cpu_generator_state"].detach().cpu().clone(),
+        "cuda_generator_state": (
+            parsed["cuda_generator_state"].detach().cpu().clone()
+            if parsed["cuda_generator_state"] is not None
+            else None
+        ),
+    }
+
+
+def _serialize_sampler_state(
+    sampler_state: DeterministicEpochSampler | DeterministicBatchLoader | Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    if sampler_state is None:
+        return None
+    if isinstance(sampler_state, (DeterministicEpochSampler, DeterministicBatchLoader)):
+        raw: Any = sampler_state.state_dict()
+    elif isinstance(sampler_state, Mapping):
+        raw = sampler_state
+    else:
+        raise UVMConfigError(
+            "sampler_state must be DeterministicEpochSampler, DeterministicBatchLoader, "
+            f"Mapping, or None; got {type(sampler_state).__name__}."
+        )
+    return validate_sampler_state_dict(raw)
+
+
 def _restore_callbacks_state(callbacks: Any, raw_states: Any) -> None:
     if not isinstance(raw_states, list):
         raise UVMCheckpointError(
@@ -152,6 +236,11 @@ def save_checkpoint(
     reproducibility_metadata: Mapping[str, Any] | None = None,
     training_config: Mapping[str, Any] | None = None,
     extra_metadata: Mapping[str, Any] | None = None,
+    instance_binding: BindingHashes | Mapping[str, Any] | None = None,
+    scoped_rng_state: ScopedRNGContext | Mapping[str, Any] | None = None,
+    sampler_state: (
+        DeterministicEpochSampler | DeterministicBatchLoader | Mapping[str, Any] | None
+    ) = None,
 ) -> Path:
     """Atomically save a UVM checkpoint with schema version and architecture hash."""
     if global_step is not None and (
@@ -160,6 +249,21 @@ def save_checkpoint(
         raise UVMConfigError(
             f"global_step must be a non-negative int or None, got {global_step!r}."
         )
+
+    arch_hash = compute_config_hash(architecture_config)
+    norm_arch_cfg = normalize_experiment_config(architecture_config)
+    norm_metrics = normalize_experiment_config(metrics) if metrics is not None else {}
+    norm_extra_meta = (
+        normalize_experiment_config(extra_metadata) if extra_metadata is not None else {}
+    )
+    normalized_binding = _normalize_instance_binding(instance_binding, error_cls=UVMConfigError)
+    if normalized_binding is not None and normalized_binding.architecture_hash != arch_hash:
+        raise UVMCheckpointError(
+            "instance_binding.architecture_hash does not match architecture_config hash: "
+            f"{normalized_binding.architecture_hash} != {arch_hash}."
+        )
+    serialized_scoped_rng = _serialize_scoped_rng_state(scoped_rng_state)
+    serialized_sampler = _serialize_sampler_state(sampler_state)
 
     target = Path(path)
     # Persist detached CPU tensors so checkpoints load portably on CPU or CUDA hosts
@@ -200,12 +304,12 @@ def save_checkpoint(
         "model_id": model_id,
         "task": task,
         "architecture_name": architecture_name,
-        "architecture_config": dict(architecture_config),
-        "architecture_hash": compute_config_hash(architecture_config),
+        "architecture_config": norm_arch_cfg,
+        "architecture_hash": arch_hash,
         "epoch": epoch,
         "global_step": global_step,
-        "metrics": dict(metrics) if metrics is not None else {},
-        "extra_metadata": dict(extra_metadata) if extra_metadata is not None else {},
+        "metrics": norm_metrics,
+        "extra_metadata": norm_extra_meta,
         "model_state_dict": cpu_state,
         "optimizer_state_dict": opt_state,
         "scheduler_state_dict": sched_state,
@@ -214,6 +318,11 @@ def save_checkpoint(
         "rng_state": dict(rng_state) if rng_state is not None else None,
         "reproducibility_metadata": norm_repro,
         "training_config": norm_train_cfg,
+        "instance_binding": (
+            normalized_binding.to_dict() if normalized_binding is not None else None
+        ),
+        "scoped_rng_state": serialized_scoped_rng,
+        "sampler_state": serialized_sampler,
     }
     _atomic_torch_save(target, payload)
     return target
@@ -228,12 +337,35 @@ def load_checkpoint(
     callbacks: Any | None = None,
     expected_architecture_config: Mapping[str, Any] | None = None,
     expected_task: str | None = None,
+    expected_instance_binding: BindingHashes | Mapping[str, Any] | None = None,
+    scoped_rng_context: ScopedRNGContext | None = None,
+    require_exact_device_rng: bool | None = None,
+    sampler: DeterministicEpochSampler | DeterministicBatchLoader | Any | None = None,
     device: str | torch.device | None = None,
     strict: bool = True,
     restore_rng: bool = False,
     allow_partial_cuda_rng_restore: bool = False,
 ) -> dict[str, Any]:
-    """Load and validate a v1/v2/v3 UVM checkpoint into ``model`` and optional state."""
+    """Load and validate a v1/v2/v3 UVM checkpoint into ``model`` and optional state.
+
+    Preflight Validation & Limitations:
+        Before mutating ``model``, ``optimizer``, ``scheduler``, ``callbacks``, ``sampler``,
+        ``scoped_rng_context``, or global RNG state, this loader verifies format version,
+        task/architecture/binding expectations, ``scoped_rng_state`` streams and cross-device
+        policy, ``sampler`` compatibility, and presence/type of requested restore sections,
+        while deferring global RNG restoration until all other loads succeed. Note that if an
+        inner ``model.load_state_dict()`` or ``optimizer.load_state_dict()`` call fails
+        mid-way (for example on an internal tensor shape mismatch), earlier model/optimizer
+        tensors are not automatically rolled back.
+    """
+    expected_binding = _normalize_instance_binding(
+        expected_instance_binding, error_cls=UVMCheckpointError
+    )
+    if scoped_rng_context is not None and not isinstance(scoped_rng_context, ScopedRNGContext):
+        raise UVMConfigError(
+            "scoped_rng_context must be a ScopedRNGContext or None, "
+            f"got {type(scoped_rng_context).__name__}."
+        )
     target = Path(path)
     if not target.is_file():
         raise UVMCheckpointError(f"Checkpoint file not found: {target}")
@@ -243,6 +375,7 @@ def load_checkpoint(
     except Exception as exc:
         raise UVMCheckpointError(f"Failed to load checkpoint {target}: {exc}") from exc
 
+    # --- Preflight validation phase (zero caller or global state mutation) ---
     if not isinstance(payload, dict):
         raise UVMCheckpointError(f"Invalid checkpoint payload type in {target}.")
     fmt_version = payload.get("format_version")
@@ -263,48 +396,134 @@ def load_checkpoint(
                 f"Architecture config hash mismatch: expected {expected_hash}, got {actual_hash}."
             )
 
-    if device is not None:
-        model.to(device)
+    raw_binding = payload.get("instance_binding")
+    parsed_binding = _normalize_instance_binding(raw_binding, error_cls=UVMCheckpointError)
+    if expected_binding is not None:
+        if parsed_binding is None:
+            raise UVMCheckpointError(
+                "Checkpoint does not contain required 'instance_binding' metadata."
+            )
+        mismatched = parsed_binding.mismatched_fields(expected_binding)
+        if mismatched:
+            joined = ", ".join(mismatched)
+            raise UVMCheckpointError(
+                "Checkpoint instance_binding mismatch: mismatched digest fields "
+                f"[{joined}]."
+            )
 
     model_state = payload.get("model_state_dict")
     if not isinstance(model_state, Mapping):
         raise UVMCheckpointError("Checkpoint missing valid 'model_state_dict'.")
-    model.load_state_dict(model_state, strict=strict)
 
+    opt_state: Any = None
     if optimizer is not None:
         opt_state = payload.get("optimizer_state_dict")
         if not isinstance(opt_state, Mapping):
             raise UVMCheckpointError("Checkpoint missing 'optimizer_state_dict' for restore.")
-        optimizer.load_state_dict(opt_state)
 
+    sched_state: Any = None
     if scheduler is not None:
         sched_state = payload.get("scheduler_state_dict")
         if not isinstance(sched_state, Mapping):
             raise UVMCheckpointError("Checkpoint missing 'scheduler_state_dict' for restore.")
-        scheduler.load_state_dict(sched_state)
 
+    raw_cb_states: Any = None
     if callbacks is not None:
         raw_cb_states = payload.get("callbacks_state_dict")
         if raw_cb_states is None:
             raise UVMCheckpointError("Checkpoint missing 'callbacks_state_dict' for restore.")
-        _restore_callbacks_state(callbacks, raw_cb_states)
+        if not isinstance(raw_cb_states, list):
+            raise UVMCheckpointError(
+                "Checkpoint 'callbacks_state_dict' must be a list when restoring callbacks."
+            )
 
+    global_rng_state: Any = None
     if restore_rng:
-        rng_state = payload.get("rng_state")
-        if not isinstance(rng_state, Mapping):
+        global_rng_state = payload.get("rng_state")
+        if not isinstance(global_rng_state, Mapping):
             raise UVMCheckpointError("Checkpoint missing 'rng_state' for RNG restoration.")
-        payload["rng_restore_status"] = set_rng_state(
-            rng_state,
+        _prepare_global_rng_restore(
+            global_rng_state,
             allow_partial_cuda_restore=allow_partial_cuda_rng_restore,
         )
 
+    raw_scoped_rng = payload.get("scoped_rng_state")
+    prepared_rng: dict[str, Any] | None = None
+    scoped_rng_status: dict[str, bool] | None = None
+    if raw_scoped_rng is not None:
+        try:
+            validate_scoped_rng_state_dict(raw_scoped_rng)
+        except UVMConfigError as exc:
+            raise UVMCheckpointError(
+                f"Checkpoint contains invalid 'scoped_rng_state': {exc}"
+            ) from exc
+    if scoped_rng_context is not None:
+        if raw_scoped_rng is None:
+            raise UVMCheckpointError(
+                "Checkpoint missing 'scoped_rng_state' for ScopedRNGContext restoration."
+            )
+        try:
+            prepared_rng, scoped_rng_status = scoped_rng_context._prepare_restore(
+                raw_scoped_rng,
+                require_exact_device_rng=require_exact_device_rng,
+            )
+        except UVMConfigError as exc:
+            raise UVMCheckpointError(
+                f"Checkpoint contains invalid 'scoped_rng_state': {exc}"
+            ) from exc
+
+    raw_sampler_state = payload.get("sampler_state")
+    if raw_sampler_state is not None:
+        validate_sampler_state_dict(raw_sampler_state)
+    if sampler is not None:
+        if raw_sampler_state is None:
+            raise UVMCheckpointError(
+                "Checkpoint missing 'sampler_state' for deterministic sampler restoration."
+            )
+        if hasattr(sampler, "validate_state_dict") and callable(sampler.validate_state_dict):
+            sampler.validate_state_dict(raw_sampler_state)
+
     raw_hist = payload.get("training_history")
-    if isinstance(raw_hist, Mapping):
-        payload["restored_history"] = TrainingHistory.from_dict(raw_hist)
-    else:
-        payload["restored_history"] = None
+    restored_history = (
+        TrainingHistory.from_dict(raw_hist) if isinstance(raw_hist, Mapping) else None
+    )
     raw_gs = payload.get("global_step")
+
+    # --- State application phase (global RNG restoration deferred until last) ---
+    if device is not None:
+        model.to(device)
+
+    model.load_state_dict(model_state, strict=strict)
+
+    if optimizer is not None:
+        optimizer.load_state_dict(opt_state)
+
+    if scheduler is not None:
+        scheduler.load_state_dict(sched_state)
+
+    if callbacks is not None:
+        _restore_callbacks_state(callbacks, raw_cb_states)
+
+    if sampler is not None:
+        assert raw_sampler_state is not None
+        sampler.load_state_dict(raw_sampler_state)
+
+    if scoped_rng_context is not None:
+        assert prepared_rng is not None and scoped_rng_status is not None
+        payload["scoped_rng_restore_status"] = scoped_rng_context._apply_prepared_restore(
+            prepared_rng, scoped_rng_status
+        )
+
+    if restore_rng:
+        assert global_rng_state is not None
+        payload["rng_restore_status"] = set_rng_state(
+            global_rng_state,
+            allow_partial_cuda_restore=allow_partial_cuda_rng_restore,
+        )
+
+    payload["restored_history"] = restored_history
     payload["global_step"] = int(raw_gs) if raw_gs is not None else 0
+    payload["restored_instance_binding"] = parsed_binding
 
     return payload
 
@@ -328,6 +547,11 @@ def save_independent_model(
     reproducibility_metadata: Mapping[str, Any] | None = None,
     training_config: Mapping[str, Any] | None = None,
     epoch: int = 0,
+    instance_binding: BindingHashes | Mapping[str, Any] | None = None,
+    scoped_rng_state: ScopedRNGContext | Mapping[str, Any] | None = None,
+    sampler_state: (
+        DeterministicEpochSampler | DeterministicBatchLoader | Mapping[str, Any] | None
+    ) = None,
 ) -> Path:
     """Persist a completely independent model directory under ``root_dir/<model_id>``.
 
@@ -341,6 +565,30 @@ def save_independent_model(
             f"Refusing to overwrite existing independent model directory: {bundle_dir}"
         )
 
+    # Preflight-validate and recursively normalize all metadata, specs, and optional state
+    # before creating bundle_dir or writing any bundle artifacts.
+    norm_arch_cfg = normalize_experiment_config(architecture_config)
+    arch_hash = compute_config_hash(norm_arch_cfg)
+    norm_labels = normalize_experiment_config(labels)
+    norm_prep_cfg = normalize_experiment_config(preprocessing_config)
+    norm_eval_metrics = normalize_experiment_config(evaluation_metrics)
+    meta_payload = normalize_experiment_config(training_metadata)
+    if reproducibility_metadata is not None:
+        meta_payload["reproducibility"] = normalize_experiment_config(reproducibility_metadata)
+    if training_config is not None:
+        meta_payload["training_config"] = normalize_experiment_config(training_config)
+
+    normalized_binding = _normalize_instance_binding(instance_binding, error_cls=UVMConfigError)
+    if normalized_binding is not None and normalized_binding.architecture_hash != arch_hash:
+        raise UVMCheckpointError(
+            "instance_binding.architecture_hash does not match architecture_config hash: "
+            f"{normalized_binding.architecture_hash} != {arch_hash}."
+        )
+    serialized_scoped_rng = _serialize_scoped_rng_state(scoped_rng_state)
+    serialized_sampler = _serialize_sampler_state(sampler_state)
+    if history is not None:
+        _ = history.to_dict()
+
     bundle_dir.mkdir(parents=True, exist_ok=False)
     _atomic_write_json(
         bundle_dir / "model_config.json",
@@ -348,22 +596,16 @@ def save_independent_model(
             "model_id": model_id,
             "task": task,
             "architecture_name": architecture_name,
-            "architecture_hash": compute_config_hash(architecture_config),
+            "architecture_hash": arch_hash,
             "created_at_utc": datetime.now(UTC).isoformat(),
             "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
         },
     )
-    _atomic_write_json(bundle_dir / "architecture_config.json", architecture_config)
-    _atomic_write_json(bundle_dir / "labels.json", labels)
-    _atomic_write_json(bundle_dir / "preprocessing_config.json", preprocessing_config)
-
-    meta_payload = dict(training_metadata)
-    if reproducibility_metadata is not None:
-        meta_payload["reproducibility"] = normalize_experiment_config(reproducibility_metadata)
-    if training_config is not None:
-        meta_payload["training_config"] = normalize_experiment_config(training_config)
+    _atomic_write_json(bundle_dir / "architecture_config.json", norm_arch_cfg)
+    _atomic_write_json(bundle_dir / "labels.json", norm_labels)
+    _atomic_write_json(bundle_dir / "preprocessing_config.json", norm_prep_cfg)
     _atomic_write_json(bundle_dir / "training_metadata.json", meta_payload)
-    _atomic_write_json(bundle_dir / "evaluation_metrics.json", evaluation_metrics)
+    _atomic_write_json(bundle_dir / "evaluation_metrics.json", norm_eval_metrics)
 
     if history is not None:
         history.save(bundle_dir / "training_history.json")
@@ -374,14 +616,17 @@ def save_independent_model(
         model_id=model_id,
         task=task,
         architecture_name=architecture_name,
-        architecture_config=architecture_config,
+        architecture_config=norm_arch_cfg,
         optimizer=optimizer,
         scheduler=scheduler,
         epoch=epoch,
-        metrics=evaluation_metrics,
+        metrics=norm_eval_metrics,
         history=history,
         rng_state=rng_state,
         reproducibility_metadata=reproducibility_metadata,
         training_config=training_config,
+        instance_binding=normalized_binding,
+        scoped_rng_state=serialized_scoped_rng,
+        sampler_state=serialized_sampler,
     )
     return bundle_dir

@@ -22,12 +22,16 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import torch
 
 from uvm.core.exceptions import UVMConfigError, UVMNumericalError
 from uvm.core.module import UVMModule
+
+if TYPE_CHECKING:
+    from uvm.core.reproducibility import ScopedRNGContext
+    from uvm.core.schema import OutputSchema
 
 LOSS_REDUCTION_MODES: tuple[str, ...] = ("mean", "sum", "step_mean", "none")
 
@@ -174,3 +178,27 @@ class TrainableTaskProtocol(Protocol):
         device: torch.device,
     ) -> TaskEvalResult:
         """Evaluate ``model`` across ``dataloader`` and return a ``TaskEvalResult``."""
+
+
+@runtime_checkable
+class SchemaAwareTaskProtocol(TrainableTaskProtocol, Protocol):
+    """Structural extension for tasks declaring and validating an ``OutputSchema``."""
+
+    @property
+    def output_schema(self) -> OutputSchema | None:
+        """Return the task's bound ``OutputSchema``, if any."""
+
+    def validate_output_schema(self, schema: OutputSchema) -> None:
+        """Validate ``schema`` compatibility against this task contract."""
+
+
+@runtime_checkable
+class RNGScopedTaskProtocol(TrainableTaskProtocol, Protocol):
+    """Structural extension for tasks accepting an isolated ``ScopedRNGContext``."""
+
+    @property
+    def rng_context(self) -> ScopedRNGContext | None:
+        """Return the active isolated ``ScopedRNGContext`` bound to this task, if any."""
+
+    def bind_rng_context(self, rng_context: ScopedRNGContext | None) -> None:
+        """Attach or clear the isolated ``ScopedRNGContext`` for task execution."""
