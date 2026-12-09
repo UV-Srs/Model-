@@ -44,11 +44,81 @@ def _validate_positive_int(value: Any, name: str) -> int:
     return value
 
 
+def validate_sampler_state_dict(state_dict: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate structure and types of a serialized ``DeterministicEpochSampler`` payload."""
+    if not isinstance(state_dict, Mapping):
+        raise UVMCheckpointError(
+            f"Sampler state_dict must be a Mapping, got {type(state_dict).__name__}."
+        )
+    allowed_keys = {"num_samples", "shuffle", "seed", "epoch", "drop_last"}
+    unknown = set(state_dict.keys()) - allowed_keys
+    if unknown:
+        raise UVMCheckpointError(f"Unknown keys in sampler state_dict: {sorted(unknown)!r}.")
+
+    raw_num_samples = state_dict.get("num_samples")
+    if (
+        isinstance(raw_num_samples, bool)
+        or not isinstance(raw_num_samples, int)
+        or raw_num_samples < 0
+    ):
+        raise UVMCheckpointError(
+            f"Sampler state_dict invalid 'num_samples': {raw_num_samples!r}."
+        )
+
+    raw_shuffle = state_dict.get("shuffle")
+    if not isinstance(raw_shuffle, bool):
+        raise UVMCheckpointError(
+            f"Sampler state_dict invalid 'shuffle': {raw_shuffle!r}."
+        )
+
+    raw_seed = state_dict.get("seed")
+    if raw_seed is None:
+        if raw_shuffle:
+            raise UVMCheckpointError(
+                "Sampler state_dict requires integer 'seed' when 'shuffle' is True."
+            )
+    elif isinstance(raw_seed, bool) or not isinstance(raw_seed, int) or raw_seed < 0:
+        raise UVMCheckpointError(
+            f"Sampler state_dict invalid 'seed': {raw_seed!r}."
+        )
+
+    raw_drop_last = state_dict.get("drop_last")
+    if not isinstance(raw_drop_last, bool):
+        raise UVMCheckpointError(
+            f"Sampler state_dict invalid 'drop_last': {raw_drop_last!r}."
+        )
+
+    if "epoch" not in state_dict:
+        raise UVMCheckpointError("Sampler state_dict missing required 'epoch'.")
+    raw_epoch = state_dict["epoch"]
+    if isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
+        raise UVMCheckpointError(
+            f"Invalid sampler 'epoch' in state_dict: {raw_epoch!r}."
+        )
+
+    return {
+        "num_samples": int(raw_num_samples),
+        "shuffle": bool(raw_shuffle),
+        "seed": int(raw_seed) if raw_seed is not None else None,
+        "epoch": int(raw_epoch),
+        "drop_last": bool(raw_drop_last),
+    }
+
+
 class DeterministicEpochSampler:
     """Reproducible epoch-aware index sampler using isolated per-epoch generators.
 
     Calling ``indices_for_epoch(epoch)`` derives index order purely from
     ``(seed, epoch)`` without reading or mutating global Python/NumPy/PyTorch RNGs.
+
+    Cursor Convention:
+        ``epoch`` is a zero-based epoch cursor representing the active/next epoch
+        used by ``__iter__()`` and ``DeterministicBatchLoader.__iter__()``.
+        Because ``Trainer.fit()`` calls ``set_epoch(epoch_idx - 1)`` for each
+        1-based training epoch, ``epoch`` still points to ``completed_epoch - 1``
+        when an epoch finishes unless the caller advances it with ``advance_epoch(1)``
+        (or ``set_epoch(completed_epoch)``) prior to capturing ``state_dict()``
+        for resume.
     """
 
     def __init__(
@@ -80,6 +150,12 @@ class DeterministicEpochSampler:
     def set_epoch(self, epoch: int) -> None:
         """Set active epoch index for deterministic iteration."""
         self.epoch = _validate_non_negative_int(epoch, "epoch")
+
+    def advance_epoch(self, steps: int = 1) -> int:
+        """Advance the epoch cursor by ``steps`` and return the new active epoch."""
+        step_count = _validate_non_negative_int(steps, "steps")
+        self.epoch += step_count
+        return self.epoch
 
     def indices_for_epoch(self, epoch: int | None = None) -> list[int]:
         """Return the complete index sequence for ``epoch`` (without mutating global RNG)."""
@@ -127,49 +203,33 @@ class DeterministicEpochSampler:
             "drop_last": self.drop_last,
         }
 
-    def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
-        """Restore sampler state and validate matching immutable configuration."""
-        if not isinstance(state_dict, Mapping):
-            raise UVMCheckpointError(
-                f"Sampler state_dict must be a Mapping, got {type(state_dict).__name__}."
-            )
-        raw_num_samples = state_dict.get("num_samples")
-        if (
-            isinstance(raw_num_samples, bool)
-            or not isinstance(raw_num_samples, int)
-            or raw_num_samples != self.num_samples
-        ):
+    def validate_state_dict(self, state_dict: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate compatibility of ``state_dict`` with this sampler without mutating self."""
+        parsed = validate_sampler_state_dict(state_dict)
+        if parsed["num_samples"] != self.num_samples:
             raise UVMCheckpointError(
                 f"Sampler num_samples mismatch: expected {self.num_samples}, "
-                f"got {raw_num_samples!r}."
+                f"got {parsed['num_samples']!r}."
             )
-        raw_shuffle = state_dict.get("shuffle")
-        if not isinstance(raw_shuffle, bool) or raw_shuffle != self.shuffle:
+        if parsed["shuffle"] != self.shuffle:
             raise UVMCheckpointError(
-                f"Sampler shuffle mismatch: expected {self.shuffle!r}, got {raw_shuffle!r}."
+                f"Sampler shuffle mismatch: expected {self.shuffle!r}, got {parsed['shuffle']!r}."
             )
-        raw_seed = state_dict.get("seed")
-        if self.seed is None:
-            if raw_seed is not None:
-                raise UVMCheckpointError(
-                    f"Sampler seed mismatch: expected None, got {raw_seed!r}."
-                )
-        elif isinstance(raw_seed, bool) or not isinstance(raw_seed, int) or raw_seed != self.seed:
+        if parsed["seed"] != self.seed:
             raise UVMCheckpointError(
-                f"Sampler seed mismatch: expected {self.seed!r}, got {raw_seed!r}."
+                f"Sampler seed mismatch: expected {self.seed!r}, got {parsed['seed']!r}."
             )
-        raw_drop_last = state_dict.get("drop_last")
-        if not isinstance(raw_drop_last, bool) or raw_drop_last != self.drop_last:
+        if parsed["drop_last"] != self.drop_last:
             raise UVMCheckpointError(
                 f"Sampler drop_last mismatch: expected {self.drop_last!r}, "
-                f"got {raw_drop_last!r}."
+                f"got {parsed['drop_last']!r}."
             )
-        if "epoch" not in state_dict:
-            raise UVMCheckpointError("Sampler state_dict missing required 'epoch'.")
-        try:
-            self.set_epoch(state_dict["epoch"])
-        except UVMConfigError as exc:
-            raise UVMCheckpointError(f"Invalid sampler 'epoch' in state_dict: {exc}") from exc
+        return parsed
+
+    def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
+        """Restore sampler state and validate matching immutable configuration."""
+        parsed = self.validate_state_dict(state_dict)
+        self.set_epoch(parsed["epoch"])
 
 
 def collate_batch(samples: Sequence[Any]) -> Any:
@@ -262,6 +322,18 @@ class DeterministicBatchLoader:
     def set_epoch(self, epoch: int) -> None:
         """Advance or select the active epoch seed for deterministic batch order."""
         self.sampler.set_epoch(epoch)
+
+    def state_dict(self) -> dict[str, Any]:
+        """Serialize underlying deterministic sampler state."""
+        return self.sampler.state_dict()
+
+    def validate_state_dict(self, state_dict: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate serialized sampler state against this loader's sampler without mutation."""
+        return self.sampler.validate_state_dict(state_dict)
+
+    def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
+        """Restore underlying deterministic sampler state cleanly."""
+        self.sampler.load_state_dict(state_dict)
 
     def iter_epoch(self, epoch: int | None = None) -> Iterator[Any]:
         """Yield collated batches for ``epoch`` (or current ``sampler.epoch``)."""

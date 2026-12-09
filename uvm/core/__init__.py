@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from uvm.core.contracts import (
     LOSS_REDUCTION_MODES,
+    RNGScopedTaskProtocol,
+    SchemaAwareTaskProtocol,
     TaskEvalResult,
     TaskStepResult,
     TrainableTaskProtocol,
@@ -39,6 +41,7 @@ from uvm.core.module import UVMModule
 from uvm.core.parameter import UVMParameter
 from uvm.core.reproducibility import (
     REPRODUCIBILITY_LIMITATIONS,
+    ScopedRNGContext,
     capture_reproducibility_metadata,
     compute_experiment_config_hash,
     create_generator,
@@ -47,22 +50,42 @@ from uvm.core.reproducibility import (
     normalize_experiment_config,
     set_rng_state,
     set_seed,
+    validate_scoped_rng_state_dict,
 )
 from uvm.core.sampling import (
     DeterministicBatchLoader,
     DeterministicEpochSampler,
     collate_batch,
+    validate_sampler_state_dict,
+)
+from uvm.core.schema import ClassVocabulary, OutputSchema
+from uvm.core.specs import (
+    BindingHashes,
+    DatasetReference,
+    ModelSpec,
+    PreprocessingSpec,
+    TrainingSpec,
 )
 from uvm.core.validation import assert_finite, parse_pair
 
 __all__ = [
     "LOSS_REDUCTION_MODES",
     "REPRODUCIBILITY_LIMITATIONS",
+    "BindingHashes",
+    "ClassVocabulary",
+    "DatasetReference",
     "DeterministicBatchLoader",
     "DeterministicEpochSampler",
+    "ModelSpec",
+    "OutputSchema",
+    "PreprocessingSpec",
+    "RNGScopedTaskProtocol",
+    "SchemaAwareTaskProtocol",
+    "ScopedRNGContext",
     "TaskEvalResult",
     "TaskStepResult",
     "TrainableTaskProtocol",
+    "TrainingSpec",
     "UVMCheckpointError",
     "UVMConfigError",
     "UVMDataValidationError",
@@ -99,4 +122,6 @@ __all__ = [
     "resolve_device",
     "set_rng_state",
     "set_seed",
+    "validate_sampler_state_dict",
+    "validate_scoped_rng_state_dict",
 ]
