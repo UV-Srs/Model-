@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -280,6 +282,9 @@ from uvm.instances import acquire_evaluation_lock
 
 ws = Path(sys.argv[1])
 counter_file = ws / "evaluations" / "seq_counter.json"
+print("READY", flush=True)
+if sys.stdin.readline().strip() != "GO":
+    sys.exit(2)
 with acquire_evaluation_lock(ws, timeout_seconds=5.0):
     cur = (
         json.loads(counter_file.read_text(encoding="utf-8"))["seq"]
@@ -291,8 +296,93 @@ print("DONE:" + str(cur + 1), flush=True)
 """
     p1 = _popen_py(eval_worker_code, str(ws))
     p2 = _popen_py(eval_worker_code, str(ws))
-    assert p1.wait(timeout=10) == 0
-    assert p2.wait(timeout=10) == 0
+    workers = (("p1", p1), ("p2", p2))
+    ready_threads: dict[str, threading.Thread] = {}
+    try:
+        assert p1.stdout is not None and p2.stdout is not None
+        assert p1.stdin is not None and p2.stdin is not None
+
+        ready_boxes: dict[str, list[str]] = {"p1": [], "p2": []}
+        for name, worker in workers:
+            box = ready_boxes[name]
+            thread = threading.Thread(
+                target=lambda pipe, out_box: out_box.append(pipe.readline()),
+                args=(worker.stdout, box),
+                daemon=True,
+            )
+            ready_threads[name] = thread
+            thread.start()
+
+        ready_deadline = time.monotonic() + 30.0
+        for name, worker in workers:
+            thread = ready_threads[name]
+            remaining = max(0.0, ready_deadline - time.monotonic())
+            thread.join(timeout=remaining)
+            if thread.is_alive():
+                worker.kill()
+                worker.wait(timeout=5)
+                thread.join(timeout=1.0)
+                rem_out = ""
+                rem_err = ""
+                if not thread.is_alive():
+                    rem_out, rem_err = worker.communicate(timeout=5)
+                elif worker.stderr is not None:
+                    rem_err = worker.stderr.read()
+                raise AssertionError(
+                    f"{name} timed out waiting for READY after 30.0s "
+                    f"(rc={worker.returncode}, stdout={rem_out!r}, stderr={rem_err!r})"
+                )
+            ready_line = ready_boxes[name][0].strip() if ready_boxes[name] else ""
+            if ready_line != "READY":
+                if worker.poll() is None:
+                    worker.kill()
+                rem_out, rem_err = worker.communicate(timeout=5)
+                raise AssertionError(
+                    f"{name} failed before READY (got {ready_line!r}, rc={worker.returncode}, "
+                    f"stdout={rem_out!r}, stderr={rem_err!r})"
+                )
+
+        p1.stdin.write("GO\n")
+        p2.stdin.write("GO\n")
+        p1.stdin.flush()
+        p2.stdin.flush()
+
+        outputs: list[str] = []
+        for name, worker in workers:
+            try:
+                out, err = worker.communicate(timeout=20)
+            except subprocess.TimeoutExpired as exc:
+                worker.kill()
+                rem_out, rem_err = worker.communicate(timeout=5)
+                raise AssertionError(
+                    f"{name} timed out after GO (partial_out={exc.output!r}, "
+                    f"stdout={rem_out!r}, stderr={rem_err!r})"
+                ) from exc
+            assert worker.returncode == 0, (
+                f"{name} failed with code {worker.returncode}: stdout={out!r}, stderr={err!r}"
+            )
+            outputs.append(out.strip())
+        assert sorted(outputs) == ["DONE:1", "DONE:2"]
+    finally:
+        for _, worker in workers:
+            with contextlib.suppress(Exception):
+                if worker.poll() is None:
+                    worker.kill()
+            with contextlib.suppress(Exception):
+                worker.wait(timeout=5)
+        for name, worker in workers:
+            thread = ready_threads.get(name)
+            if thread is not None:
+                with contextlib.suppress(Exception):
+                    thread.join(timeout=1.0)
+            for pipe in (worker.stdin, worker.stderr):
+                with contextlib.suppress(Exception):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+            if thread is None or not thread.is_alive():
+                with contextlib.suppress(Exception):
+                    if worker.stdout is not None and not worker.stdout.closed:
+                        worker.stdout.close()
     assert (ws / "evaluations" / "seq_counter.json").read_text(encoding="utf-8") == '{"seq": 2}'
 
 

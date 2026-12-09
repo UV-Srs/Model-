@@ -31,7 +31,11 @@ from typing import Any, Literal
 import torch
 
 from uvm.architectures import UVMBackboneConfig, UVMMnistCNN, build_backbone
-from uvm.core.contracts import TaskEvalResult, TrainableTaskProtocol
+from uvm.core.contracts import (
+    ModelSpecAwareTaskProtocol,
+    TaskEvalResult,
+    TrainableTaskProtocol,
+)
 from uvm.core.device import devices_match, empty_cuda_cache, normalize_device, resolve_device
 from uvm.core.exceptions import (
     UVMCheckpointError,
@@ -276,6 +280,29 @@ def _validate_model_matches_spec(model: UVMModule, spec: ModelSpec) -> None:
             )
 
 
+_INPUT_CONTRACT_PREPROCESSING_NAMES: frozenset[str] = frozenset({"uvm_vision_input"})
+_INPUT_CONTRACT_SCHEMA_METADATA_KEYS: tuple[str, ...] = ("vision_input_spec",)
+
+
+def _declares_explicit_input_contract(spec: ModelSpec) -> bool:
+    """Return True when ``spec`` declares modality input/preprocessing requirements.
+
+    Generic capability/metadata detection keeping ``uvm.instances`` decoupled from
+    ``uvm.vision``: if a ``ModelSpec`` declares a known input-contract preprocessing
+    name (e.g. ``"uvm_vision_input"``) or schema metadata input spec
+    (e.g. ``"vision_input_spec"``), legacy unvalidated task fallback is disallowed and
+    supplied tasks must implement ``ModelSpecAwareTaskProtocol``.
+    """
+    has_preproc_contract = (
+        spec.preprocessing_spec is not None
+        and spec.preprocessing_spec.name in _INPUT_CONTRACT_PREPROCESSING_NAMES
+    )
+    has_schema_contract = any(
+        key in spec.output_schema.metadata for key in _INPUT_CONTRACT_SCHEMA_METADATA_KEYS
+    )
+    return has_preproc_contract or has_schema_contract
+
+
 def _resolve_and_validate_task(
     spec: ModelSpec,
     task: TrainableTaskProtocol | None,
@@ -283,6 +310,7 @@ def _resolve_and_validate_task(
     rng_context: ScopedRNGContext,
     allow_missing_task: bool,
 ) -> TrainableTaskProtocol | None:
+    requires_spec_aware = _declares_explicit_input_contract(spec)
     schema = spec.output_schema
     if task is not None:
         if not isinstance(task, TrainableTaskProtocol):
@@ -307,10 +335,25 @@ def _resolve_and_validate_task(
                 raise UVMConfigError(
                     "Task bound output_schema mismatches workspace ModelSpec.output_schema."
                 )
+        if isinstance(task, ModelSpecAwareTaskProtocol):
+            task.validate_model_spec(spec)
+        elif requires_spec_aware:
+            raise UVMConfigError(
+                "ModelSpec declares explicit input/preprocessing requirements and requires "
+                "a task implementing ModelSpecAwareTaskProtocol.validate_model_spec(), "
+                f"got {type(task).__name__}."
+            )
         bind_rng = getattr(task, "bind_rng_context", None)
         if callable(bind_rng):
             bind_rng(rng_context)
         return task
+
+    if requires_spec_aware:
+        raise UVMConfigError(
+            "Explicit ModelSpecAwareTaskProtocol task is required when ModelSpec declares "
+            "explicit input/preprocessing requirements; legacy classification fallback is "
+            "disabled."
+        )
 
     if schema.task_type == "classification":
         return LegacyClassificationTask(
