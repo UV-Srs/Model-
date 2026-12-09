@@ -32,6 +32,7 @@ from uvm.core.module import UVMModule
 if TYPE_CHECKING:
     from uvm.core.reproducibility import ScopedRNGContext
     from uvm.core.schema import OutputSchema
+    from uvm.core.specs import ModelSpec
 
 LOSS_REDUCTION_MODES: tuple[str, ...] = ("mean", "sum", "step_mean", "none")
 
@@ -190,6 +191,14 @@ class SchemaAwareTaskProtocol(TrainableTaskProtocol, Protocol):
 
     def validate_output_schema(self, schema: OutputSchema) -> None:
         """Validate ``schema`` compatibility against this task contract."""
+
+
+@runtime_checkable
+class ModelSpecAwareTaskProtocol(TrainableTaskProtocol, Protocol):
+    """Structural extension for tasks validating a full ``ModelSpec``."""
+
+    def validate_model_spec(self, model_spec: ModelSpec) -> None:
+        """Validate full ``model_spec`` compatibility (schema, preprocessing, and inputs)."""
 
 
 @runtime_checkable
