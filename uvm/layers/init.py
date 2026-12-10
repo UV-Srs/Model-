@@ -5,8 +5,9 @@ Purpose:
     so all UVM models start from random initialization without pretrained weights.
 
 Public Interfaces:
-    ``calculate_fan_in_and_fan_out``, ``zeros_``, ``ones_``, ``uniform_``, ``normal_``,
-    ``xavier_uniform_``, ``xavier_normal_``, ``kaiming_uniform_``, ``kaiming_normal_``.
+    ``calculate_fan_in_and_fan_out``, ``zeros_``, ``ones_``, ``constant_``, ``uniform_``,
+    ``normal_``, ``xavier_uniform_``, ``xavier_normal_``, ``kaiming_uniform_``,
+    ``kaiming_normal_``.
 
 Dependencies:
     ``math``, ``torch``, ``uvm.core.exceptions``, ``uvm.core.parameter``.
@@ -114,6 +115,14 @@ def ones_(target: UVMParameter | torch.Tensor) -> torch.Tensor:
     tensor = _unwrap_tensor(target)
     with torch.no_grad():
         return tensor.fill_(1.0)
+
+
+def constant_(target: UVMParameter | torch.Tensor, value: float) -> torch.Tensor:
+    """Fill target tensor in-place with finite scalar ``value``."""
+    fval = _validate_finite_float(value, "value")
+    tensor = _unwrap_tensor(target)
+    with torch.no_grad():
+        return tensor.fill_(fval)
 
 
 def uniform_(
