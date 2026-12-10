@@ -662,11 +662,16 @@ def test_vision_and_tasks_dependency_boundaries() -> None:
                     assert not mod.startswith("uvm.tasks"), (
                         f"vision/{py_file.name} creates cycle by importing {mod}"
                     )
+                    if py_file.name == "metrics.py":
+                        assert not mod.startswith("uvm.layers"), (
+                            f"vision/metrics.py must not import uvm.layers ({mod})"
+                        )
                     if py_file.name == "core.py":
                         for higher in (
                             "uvm.vision.inputs",
                             "uvm.vision.annotations",
                             "uvm.vision.adapters",
+                            "uvm.vision.metrics",
                         ):
                             assert not mod.startswith(higher), (
                                 f"vision/core.py illegally imports {mod}"

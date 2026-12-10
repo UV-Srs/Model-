@@ -1,26 +1,24 @@
 """Stateless numerically stabilized loss operations.
 
 Purpose & Math:
-    Compute log-sum-exp stabilized ``log_softmax`` and multi-class ``cross_entropy_loss``
-    with upfront finite-value checks (``assert_finite``).
+    Compute log-sum-exp stabilized ``log_softmax``, multi-class ``cross_entropy_loss``,
+    overflow-safe ``binary_cross_entropy_with_logits``, ``sigmoid_focal_loss``, and
+    ``giou_loss`` with upfront finite checks (``assert_finite``).
 
-Tensor Shapes:
-    - ``logits``: ``(N, C)`` (``cross_entropy_loss``) or ``(*)`` (``log_softmax``)
-    - ``targets``: ``(N,)`` integer class indices in ``[0, C)``
-    - Output: scalar (``"mean"``/``"sum"``) or ``(N,)`` (``"none"``)
+Precision Contract (Vision v0.2 Losses):
+    - ``float16`` / ``bfloat16`` inputs promote calculations and reductions to
+      ``float32`` and return ``float32`` loss outputs while preserving autograd
+      gradients back to original low-precision inputs.
+    - ``float32`` preserves ``float32``; ``float64`` preserves ``float64``.
 
 Public Interfaces:
-    ``log_softmax``, ``cross_entropy_loss``, and re-exported ``assert_finite``.
-
-Dependencies:
-    ``torch``, ``uvm.core.device``, ``uvm.core.exceptions``, ``uvm.core.validation``.
-
-Error Conditions:
-    Raises ``UVMConfigError``, ``UVMShapeError``, ``UVMDataValidationError``,
-    ``UVMDeviceError``, or ``UVMNumericalError``.
+    ``log_softmax``, ``cross_entropy_loss``, ``binary_cross_entropy_with_logits``,
+    ``sigmoid_focal_loss``, ``giou_loss``, and re-exported ``assert_finite``.
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
@@ -28,9 +26,11 @@ from uvm.core.device import ensure_same_device
 from uvm.core.exceptions import (
     UVMConfigError,
     UVMDataValidationError,
+    UVMNumericalError,
     UVMShapeError,
 )
 from uvm.core.validation import assert_finite
+from uvm.ops.boxes import safe_divide_positive, validate_xyxy_boxes
 
 
 def log_softmax(logits: torch.Tensor, dim: int = -1) -> torch.Tensor:
@@ -85,6 +85,8 @@ def cross_entropy_loss(
 
     Returns:
         Scalar loss for ``"mean"``/``"sum"``, or 1D tensor of shape ``(N,)`` for ``"none"``.
+        ``float16``/``bfloat16`` inputs are calculated and reduced in ``float32`` and return
+        ``float32`` outputs; ``float32`` and ``float64`` preserve their dtypes.
 
     Raises:
         UVMConfigError: If dtypes or ``reduction`` mode are invalid.
@@ -130,7 +132,8 @@ def cross_entropy_loss(
             f"observed min={min_target}, max={max_target}."
         )
 
-    log_probs = log_softmax(logits, dim=1)
+    compute_dtype = _loss_compute_dtype(logits.dtype)
+    log_probs = log_softmax(logits.to(dtype=compute_dtype), dim=1)
     nll = -torch.gather(log_probs, dim=1, index=targets.long().unsqueeze(1)).squeeze(1)
 
     if reduction == "none":
@@ -140,4 +143,289 @@ def cross_entropy_loss(
     return assert_finite(nll.mean(), name="cross_entropy_loss")
 
 
-__all__ = ["assert_finite", "cross_entropy_loss", "log_softmax"]
+def _loss_compute_dtype(dtype: torch.dtype) -> torch.dtype:
+    if dtype in (torch.float16, torch.bfloat16):
+        return torch.float32
+    return dtype
+
+
+def _broadcast_mask_shape(
+    target_shape: tuple[int, ...],
+    mask_shape: tuple[int, ...],
+) -> tuple[int, ...] | None:
+    if len(mask_shape) > len(target_shape):
+        return None
+    padded = (1,) * (len(target_shape) - len(mask_shape)) + mask_shape
+    out: list[int] = []
+    for t_dim, m_dim in zip(target_shape, padded, strict=True):
+        if m_dim == t_dim or m_dim == 1:
+            out.append(t_dim)
+        else:
+            return None
+    return tuple(out)
+
+
+def _validate_bce_or_focal_inputs(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    valid_mask: torch.Tensor | None,
+    reduction: str,
+    op_name: str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.dtype]:
+    if not isinstance(logits, torch.Tensor) or not isinstance(targets, torch.Tensor):
+        raise UVMConfigError(f"{op_name}() expects torch.Tensor inputs.")
+    if not logits.is_floating_point():
+        raise UVMConfigError(
+            f"{op_name}() requires floating-point logits, got {logits.dtype}."
+        )
+    if not targets.is_floating_point():
+        raise UVMConfigError(
+            f"{op_name}() requires floating-point targets in [0, 1], got {targets.dtype}."
+        )
+    if logits.shape != targets.shape:
+        raise UVMShapeError(
+            f"{op_name}() shape mismatch: logits {tuple(logits.shape)} vs "
+            f"targets {tuple(targets.shape)}."
+        )
+    if logits.numel() == 0:
+        raise UVMShapeError(f"{op_name}() cannot operate on empty tensors.")
+    if reduction not in {"none", "mean", "sum"}:
+        raise UVMConfigError(
+            f"Unsupported reduction {reduction!r}; expected 'mean', 'sum', or 'none'."
+        )
+
+    ensure_same_device(logits, targets)
+    assert_finite(logits, name="logits")
+    assert_finite(targets, name="targets")
+
+    min_t = float(targets.min().item())
+    max_t = float(targets.max().item())
+    if min_t < 0.0 or max_t > 1.0:
+        raise UVMDataValidationError(
+            f"{op_name}() requires targets in [0, 1], observed min={min_t}, max={max_t}."
+        )
+
+    expanded_mask: torch.Tensor | None = None
+    if valid_mask is not None:
+        if not isinstance(valid_mask, torch.Tensor):
+            raise UVMConfigError(
+                f"valid_mask must be a torch.Tensor or None, got {type(valid_mask).__name__}."
+            )
+        if valid_mask.dtype != torch.bool:
+            raise UVMConfigError(
+                f"valid_mask requires dtype torch.bool, got {valid_mask.dtype}."
+            )
+        ensure_same_device(logits, valid_mask)
+        target_shape = tuple(int(dim) for dim in logits.shape)
+        mask_shape = tuple(int(dim) for dim in valid_mask.shape)
+        if _broadcast_mask_shape(target_shape, mask_shape) != target_shape:
+            raise UVMShapeError(
+                f"valid_mask shape {tuple(valid_mask.shape)} is not broadcastable to "
+                f"logits shape {tuple(logits.shape)}."
+            )
+        expanded_mask = valid_mask.expand(logits.shape)
+
+    out_dtype = _loss_compute_dtype(torch.promote_types(logits.dtype, targets.dtype))
+    return logits.to(dtype=out_dtype), targets.to(dtype=out_dtype), expanded_mask, out_dtype
+
+
+def binary_cross_entropy_with_logits(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    reduction: str = "mean",
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute numerically stable binary cross-entropy loss from raw logits."""
+    z, y, mask, out_dtype = _validate_bce_or_focal_inputs(
+        logits, targets, valid_mask, reduction, "binary_cross_entropy_with_logits"
+    )
+    loss = torch.clamp_min(z, 0.0) - z * y + torch.log1p(torch.exp(-torch.abs(z)))
+    if mask is not None:
+        zero_elem = torch.zeros_like(loss)
+        loss = torch.where(mask, loss, zero_elem)
+        valid_count = int(mask.sum().item())
+        if valid_count == 0:
+            if reduction == "none":
+                return (0.0 * z).to(dtype=out_dtype)
+            return (0.0 * z.sum()).to(dtype=out_dtype)
+    else:
+        valid_count = loss.numel()
+
+    if reduction == "none":
+        return assert_finite(loss, name="binary_cross_entropy_with_logits")
+    if reduction == "sum":
+        return assert_finite(loss.sum(), name="binary_cross_entropy_with_logits")
+    return assert_finite(loss.sum() / float(valid_count), name="binary_cross_entropy_with_logits")
+
+
+def _validate_focal_normalizer(
+    normalizer: float | int | torch.Tensor | None,
+    logits: torch.Tensor,
+    compute_dtype: torch.dtype,
+) -> float | torch.Tensor | None:
+    if normalizer is None:
+        return None
+    if isinstance(normalizer, torch.Tensor):
+        if normalizer.ndim != 0:
+            raise UVMShapeError(
+                f"normalizer tensor must be 0-D scalar, got shape {tuple(normalizer.shape)}."
+            )
+        if normalizer.dtype == torch.bool:
+            raise UVMConfigError("normalizer cannot have dtype torch.bool.")
+        ensure_same_device(logits, normalizer)
+        norm_scalar = normalizer.to(dtype=compute_dtype)
+        assert_finite(norm_scalar, name="normalizer")
+        if float(norm_scalar.item()) < 1.0:
+            raise UVMConfigError(
+                f"normalizer must be >= 1.0, got {float(norm_scalar.item())!r}."
+            )
+        return norm_scalar
+
+    if isinstance(normalizer, bool) or not isinstance(normalizer, (int, float)):
+        raise UVMConfigError(
+            f"normalizer must be a float/int/0-D Tensor >= 1.0, got {normalizer!r}."
+        )
+    norm_val = float(normalizer)
+    if not math.isfinite(norm_val):
+        raise UVMNumericalError(f"normalizer must be finite, got {normalizer!r}.")
+    if norm_val < 1.0:
+        raise UVMConfigError(f"normalizer must be >= 1.0, got {normalizer!r}.")
+    return norm_val
+
+
+def sigmoid_focal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    alpha: float | None = 0.25,
+    gamma: float = 2.0,
+    reduction: str = "mean",
+    valid_mask: torch.Tensor | None = None,
+    normalizer: float | int | torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute RetinaNet/FCOS sigmoid focal loss with ignore-mask and normalizer support."""
+    z, y, mask, out_dtype = _validate_bce_or_focal_inputs(
+        logits, targets, valid_mask, reduction, "sigmoid_focal_loss"
+    )
+    if alpha is not None:
+        if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
+            raise UVMConfigError(f"alpha must be None or a float in [0, 1], got {alpha!r}.")
+        alpha_val: float | None = float(alpha)
+        assert alpha_val is not None
+        if not math.isfinite(alpha_val) or alpha_val < 0.0 or alpha_val > 1.0:
+            raise UVMConfigError(f"alpha must be finite and in [0, 1], got {alpha!r}.")
+    else:
+        alpha_val = None
+
+    if isinstance(gamma, bool) or not isinstance(gamma, (int, float)):
+        raise UVMConfigError(f"gamma must be a finite float >= 0, got {gamma!r}.")
+    gamma_val = float(gamma)
+    if not math.isfinite(gamma_val) or gamma_val < 0.0:
+        raise UVMConfigError(f"gamma must be finite and >= 0, got {gamma!r}.")
+
+    norm_val = _validate_focal_normalizer(normalizer, logits, out_dtype)
+    if norm_val is not None and reduction != "sum":
+        raise UVMConfigError(
+            f"normalizer is only supported with reduction='sum', got reduction={reduction!r}."
+        )
+
+    bce = torch.clamp_min(z, 0.0) - z * y + torch.log1p(torch.exp(-torch.abs(z)))
+    p = torch.sigmoid(z)
+    p_t = y * p + (1.0 - y) * (1.0 - p)
+    modulating = torch.clamp_min(1.0 - p_t, 0.0).pow(gamma_val)
+    if alpha_val is not None:
+        alpha_t = y * alpha_val + (1.0 - y) * (1.0 - alpha_val)
+        loss = alpha_t * modulating * bce
+    else:
+        loss = modulating * bce
+
+    if mask is not None:
+        loss = torch.where(mask, loss, torch.zeros_like(loss))
+        valid_count = int(mask.sum().item())
+        if valid_count == 0:
+            if reduction == "none":
+                return (0.0 * z).to(dtype=out_dtype)
+            return (0.0 * z.sum()).to(dtype=out_dtype)
+    else:
+        valid_count = loss.numel()
+
+    if reduction == "none":
+        return assert_finite(loss, name="sigmoid_focal_loss")
+    if reduction == "sum":
+        total = loss.sum()
+        if norm_val is not None:
+            total = total / norm_val
+        return assert_finite(total, name="sigmoid_focal_loss")
+    return assert_finite(loss.sum() / float(valid_count), name="sigmoid_focal_loss")
+
+
+def giou_loss(
+    pred_boxes: torch.Tensor,
+    target_boxes: torch.Tensor,
+    *,
+    reduction: str = "mean",
+    eps: float = 1e-7,
+) -> torch.Tensor:
+    """Compute Generalized IoU loss ``1.0 - GIoU`` for aligned ``xyxy`` boxes."""
+    validate_xyxy_boxes(pred_boxes, name="pred_boxes", require_2d=False)
+    validate_xyxy_boxes(target_boxes, name="target_boxes", require_2d=False)
+    if pred_boxes.shape != target_boxes.shape:
+        raise UVMShapeError(
+            f"giou_loss() shape mismatch: pred_boxes {tuple(pred_boxes.shape)} vs "
+            f"target_boxes {tuple(target_boxes.shape)}."
+        )
+    if reduction not in {"none", "mean", "sum"}:
+        raise UVMConfigError(
+            f"Unsupported reduction {reduction!r}; expected 'mean', 'sum', or 'none'."
+        )
+    if isinstance(eps, bool) or not isinstance(eps, (int, float)):
+        raise UVMConfigError(f"eps must be finite and > 0, got {eps!r}.")
+    eps_val = float(eps)
+    if not math.isfinite(eps_val) or eps_val <= 0.0:
+        raise UVMConfigError(f"eps must be finite and > 0, got {eps!r}.")
+
+    ensure_same_device(pred_boxes, target_boxes)
+    out_dtype = _loss_compute_dtype(torch.promote_types(pred_boxes.dtype, target_boxes.dtype))
+    p = pred_boxes.to(dtype=out_dtype)
+    g = target_boxes.to(dtype=out_dtype)
+
+    if p.numel() == 0:
+        if reduction == "none":
+            return torch.empty(p.shape[:-1], dtype=out_dtype, device=p.device)
+        return (0.0 * p.sum()).to(dtype=out_dtype)
+
+    area_p = (p[..., 2] - p[..., 0]) * (p[..., 3] - p[..., 1])
+    area_g = (g[..., 2] - g[..., 0]) * (g[..., 3] - g[..., 1])
+
+    inter_lt = torch.maximum(p[..., :2], g[..., :2])
+    inter_rb = torch.minimum(p[..., 2:], g[..., 2:])
+    inter_wh = torch.clamp_min(inter_rb - inter_lt, 0.0)
+    inter = inter_wh[..., 0] * inter_wh[..., 1]
+    union = torch.clamp_min(area_p + area_g - inter, 0.0)
+
+    enc_lt = torch.minimum(p[..., :2], g[..., :2])
+    enc_rb = torch.maximum(p[..., 2:], g[..., 2:])
+    enc_wh = torch.clamp_min(enc_rb - enc_lt, 0.0)
+    enc_area = enc_wh[..., 0] * enc_wh[..., 1]
+
+    iou = safe_divide_positive(inter, union)
+    enclosing_slack = torch.clamp_min(enc_area - union, 0.0)
+    giou = iou - safe_divide_positive(enclosing_slack, enc_area)
+    loss = 1.0 - giou
+
+    if reduction == "none":
+        return assert_finite(loss, name="giou_loss")
+    if reduction == "sum":
+        return assert_finite(loss.sum(), name="giou_loss")
+    return assert_finite(loss.mean(), name="giou_loss")
+
+
+__all__ = [
+    "assert_finite",
+    "binary_cross_entropy_with_logits",
+    "cross_entropy_loss",
+    "giou_loss",
+    "log_softmax",
+    "sigmoid_focal_loss",
+]
