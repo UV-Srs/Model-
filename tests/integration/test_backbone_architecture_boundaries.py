@@ -46,6 +46,7 @@ def test_architecture_dependency_dag_and_zero_torch_nn_shortcuts() -> None:
         "uvm.api",
         "uvm.inference",
         "uvm.export",
+        "uvm.instances",
         "torchvision",
         "timm",
         "ultralytics",
@@ -57,11 +58,18 @@ def test_architecture_dependency_dag_and_zero_torch_nn_shortcuts() -> None:
                 assert not mod.startswith(forbidden), f"{py_file.name} illegally imports {mod}"
             assert not mod.startswith("torch.nn"), f"{py_file.name} imports torch.nn ({mod})"
 
+    import uvm.architectures as arch_pkg
+
+    assert not hasattr(arch_pkg, "CLASSIFIER_REGISTRY")
+    assert not hasattr(arch_pkg, "DETECTOR_REGISTRY")
+
     for py_file in [*layers_dir.glob("*.py"), *ops_dir.glob("*.py")]:
         imports = _collect_imports(py_file)
         for mod in imports:
             assert not mod.startswith("uvm.architectures"), f"{py_file.name} imports {mod}"
             assert not mod.startswith("uvm.tasks"), f"{py_file.name} imports {mod}"
+            assert not mod.startswith("uvm.vision"), f"{py_file.name} imports {mod}"
+            assert not mod.startswith("uvm.instances"), f"{py_file.name} imports {mod}"
             assert not mod.startswith("torch.nn"), f"{py_file.name} imports torch.nn ({mod})"
 
 
