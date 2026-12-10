@@ -5,6 +5,7 @@ Purpose:
 
 Public Interfaces:
     - ``MaxPool2d(kernel_size, stride=None, padding=0)``
+    - ``AdaptiveAvgPool2d(output_size)``
 
 Dependencies:
     ``torch``, ``uvm.core.exceptions``, ``uvm.core.module``, ``uvm.core.validation``,
@@ -18,7 +19,7 @@ import torch
 from uvm.core.exceptions import UVMConfigError
 from uvm.core.module import UVMModule
 from uvm.core.validation import parse_pair
-from uvm.ops.pooling import max_pool2d
+from uvm.ops.pooling import adaptive_avg_pool2d, max_pool2d
 
 
 class MaxPool2d(UVMModule):
@@ -65,3 +66,23 @@ class MaxPool2d(UVMModule):
             f"MaxPool2d(kernel_size={self.kernel_size}, stride={self.stride}, "
             f"padding={self.padding})"
         )
+
+
+class AdaptiveAvgPool2d(UVMModule):
+    """Applies 2D adaptive average pooling to produce fixed spatial size ``output_size``.
+
+    Shape:
+        - Input: ``(N, C, H, W)``
+        - Output: ``(N, C, H_out, W_out)``
+    """
+
+    def __init__(self, output_size: int | tuple[int, int]) -> None:
+        super().__init__()
+        self.output_size = parse_pair(output_size, "output_size", minimum=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply 2D adaptive average pooling to ``x``."""
+        return adaptive_avg_pool2d(x, output_size=self.output_size)
+
+    def __repr__(self) -> str:
+        return f"AdaptiveAvgPool2d(output_size={self.output_size})"

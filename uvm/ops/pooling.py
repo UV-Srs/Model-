@@ -2,7 +2,8 @@
 
 Purpose & Math:
     Compute 2D sliding-window maximum pooling over NCHW tensors using explicit ``-inf``
-    padding, ``Tensor.unfold``, and ``.max(dim=-1)``.
+    padding, ``Tensor.unfold``, and ``.max(dim=-1)``, and 2D adaptive average pooling
+    via index-bin spatial averaging without ``torch.nn.functional``.
 
 Tensor Shapes:
     - ``x``: ``(N, C, H, W)``
@@ -10,9 +11,10 @@ Tensor Shapes:
 
 Public Interfaces:
     ``max_pool2d(x, kernel_size, stride=None, padding=0) -> torch.Tensor``
+    ``adaptive_avg_pool2d(x, output_size) -> torch.Tensor``
 
 Dependencies:
-    ``torch``, ``uvm.core.exceptions``, ``uvm.core.validation``.
+    ``math``, ``torch``, ``uvm.core.exceptions``, ``uvm.core.validation``.
 
 Error Conditions:
     Raises ``UVMConfigError`` or ``UVMShapeError`` on invalid ranks, padding > k // 2,
@@ -20,6 +22,8 @@ Error Conditions:
 """
 
 from __future__ import annotations
+
+import math
 
 import torch
 
@@ -85,3 +89,67 @@ def max_pool2d(
 
     windows = padded.unfold(2, k_h, s_h).unfold(3, k_w, s_w)
     return windows.reshape(batch_size, channels, h_out, w_out, k_h * k_w).max(dim=-1).values
+
+
+def adaptive_avg_pool2d(
+    x: torch.Tensor,
+    output_size: int | tuple[int, int],
+) -> torch.Tensor:
+    """Compute 2D adaptive average pooling over an NCHW tensor.
+
+    Args:
+        x: Floating-point input tensor of shape ``(N, C, H, W)`` with ``H, W >= 1``.
+        output_size: Target spatial size ``H_out`` or ``(H_out, W_out)`` with values ``>= 1``.
+
+    Returns:
+        Pooled tensor of shape ``(N, C, H_out, W_out)`` matching ``x.dtype`` and ``x.device``.
+
+    Raises:
+        UVMConfigError: If ``x`` is invalid or ``output_size`` is non-positive/invalid.
+        UVMShapeError: If ``x`` is not 4D or has zero spatial dimensions.
+    """
+    if not isinstance(x, torch.Tensor):
+        raise UVMConfigError(
+            f"adaptive_avg_pool2d() expects a torch.Tensor, got {type(x).__name__}."
+        )
+    if not x.is_floating_point():
+        raise UVMConfigError(
+            f"adaptive_avg_pool2d() expects a floating-point tensor, got {x.dtype}."
+        )
+    if x.ndim != 4:
+        raise UVMShapeError(
+            f"adaptive_avg_pool2d() expects 4D input (N, C, H, W), got {tuple(x.shape)}."
+        )
+
+    batch_size, channels, h_in, w_in = x.shape
+    if h_in == 0 or w_in == 0:
+        raise UVMShapeError(
+            f"adaptive_avg_pool2d() requires positive spatial sizes, got {(h_in, w_in)}."
+        )
+
+    h_out, w_out = parse_pair(output_size, "output_size", minimum=1)
+    if (h_out, w_out) == (h_in, w_in):
+        return x.clone()
+    if (h_out, w_out) == (1, 1):
+        return x.mean(dim=(-2, -1), keepdim=True)
+    if h_in % h_out == 0 and w_in % w_out == 0:
+        kh = h_in // h_out
+        kw = w_in // w_out
+        return x.reshape(batch_size, channels, h_out, kh, w_out, kw).mean(dim=(3, 5))
+
+    # General integer-bin boundaries matching standard PyTorch adaptive pooling indices:
+    # bin i covers [floor(i * N / M), ceil((i + 1) * N / M)).
+    row_slices = [
+        x[:, :, (i * h_in) // h_out : math.ceil(((i + 1) * h_in) / h_out), :].mean(
+            dim=2, keepdim=True
+        )
+        for i in range(h_out)
+    ]
+    pooled_h = torch.cat(row_slices, dim=2)
+    col_slices = [
+        pooled_h[:, :, :, (j * w_in) // w_out : math.ceil(((j + 1) * w_in) / w_out)].mean(
+            dim=3, keepdim=True
+        )
+        for j in range(w_out)
+    ]
+    return torch.cat(col_slices, dim=3)

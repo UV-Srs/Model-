@@ -5,7 +5,7 @@ Purpose & Shapes:
     wrapping ``torch.nn.*`` modules.
 
 Public Interfaces:
-    ``ReLU``, ``LeakyReLU``, ``SiLU``, ``GELU``, ``build_activation``.
+    ``ReLU``, ``LeakyReLU``, ``Sigmoid``, ``SiLU``, ``GELU``, ``build_activation``.
 
 Dependencies:
     ``math``, ``collections.abc``, ``torch``, ``uvm.core.exceptions``,
@@ -21,7 +21,7 @@ import torch
 
 from uvm.core.exceptions import UVMConfigError
 from uvm.core.module import UVMModule
-from uvm.ops.activations import gelu, leaky_relu, relu, silu
+from uvm.ops.activations import gelu, leaky_relu, relu, sigmoid, silu
 
 
 class ReLU(UVMModule):
@@ -59,6 +59,14 @@ class LeakyReLU(UVMModule):
         return f"LeakyReLU(negative_slope={self.negative_slope})"
 
 
+class Sigmoid(UVMModule):
+    """Elementwise logistic sigmoid activation layer: ``1 / (1 + exp(-x))``."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply elementwise sigmoid to ``x``."""
+        return sigmoid(x)
+
+
 class SiLU(UVMModule):
     """Elementwise Sigmoid Linear Unit (SiLU / Swish) activation layer."""
 
@@ -89,13 +97,15 @@ def build_activation(
             return ReLU()
         if key == "leaky_relu":
             return LeakyReLU()
+        if key == "sigmoid":
+            return Sigmoid()
         if key == "silu":
             return SiLU()
         if key == "gelu":
             return GELU()
         raise UVMConfigError(
             f"Unsupported activation {activation!r}; expected 'relu', 'leaky_relu', "
-            "'silu', 'gelu', 'none', None, or a Callable[[], UVMModule]."
+            "'sigmoid', 'silu', 'gelu', 'none', None, or a Callable[[], UVMModule]."
         )
     if callable(activation) and not isinstance(activation, UVMModule):
         module = activation()

@@ -6,13 +6,14 @@ Purpose & Math:
     - ``relu(x) = max(0, x)``
     - ``leaky_relu(x, negative_slope=0.01) = max(0, x) + negative_slope * min(0, x)``
     - ``silu(x) = x * sigmoid(x)``
+    - ``sigmoid(x) = 1 / (1 + exp(-x))``
     - ``gelu(x) = 0.5 * x * (1 + erf(x / sqrt(2)))``
 
 Tensor Shapes:
     Arbitrary floating-point tensor shape ``(*) -> (*)``.
 
 Public Interfaces:
-    ``relu``, ``leaky_relu``, ``silu``, ``gelu``.
+    ``relu``, ``leaky_relu``, ``sigmoid``, ``silu``, ``gelu``.
 
 Dependencies:
     ``math``, ``torch``, ``uvm.core.exceptions``.
@@ -57,6 +58,12 @@ def leaky_relu(x: torch.Tensor, negative_slope: float = 0.01) -> torch.Tensor:
     if not math.isfinite(slope):
         raise UVMConfigError(f"negative_slope must be finite, got {negative_slope!r}.")
     return torch.clamp_min(x, 0) + slope * torch.clamp_max(x, 0)
+
+
+def sigmoid(x: torch.Tensor) -> torch.Tensor:
+    """Compute elementwise logistic sigmoid: ``1 / (1 + exp(-x))``."""
+    _validate_floating_tensor(x, "sigmoid")
+    return torch.sigmoid(x)
 
 
 def silu(x: torch.Tensor) -> torch.Tensor:
