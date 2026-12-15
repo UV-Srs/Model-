@@ -317,6 +317,31 @@ class EarlyStopping(Callback):
         super().load_state_dict(state_dict)
         if state_dict.get("monitor") != self.monitor or state_dict.get("mode") != self.mode:
             raise UVMCheckpointError("EarlyStopping monitor/mode mismatch in state_dict.")
+        if "patience" in state_dict:
+            saved_patience = state_dict["patience"]
+            if (
+                isinstance(saved_patience, bool)
+                or not isinstance(saved_patience, int)
+                or saved_patience != self.patience
+            ):
+                raise UVMCheckpointError(
+                    f"EarlyStopping patience mismatch: expected {self.patience!r}, "
+                    f"got {saved_patience!r}."
+                )
+        if "min_delta" in state_dict:
+            saved_delta = state_dict["min_delta"]
+            if (
+                isinstance(saved_delta, bool)
+                or not isinstance(saved_delta, (int, float))
+                or not math.isfinite(float(saved_delta))
+                or not math.isclose(
+                    float(saved_delta), self.min_delta, rel_tol=1e-9, abs_tol=1e-12
+                )
+            ):
+                raise UVMCheckpointError(
+                    f"EarlyStopping min_delta mismatch: expected {self.min_delta!r}, "
+                    f"got {saved_delta!r}."
+                )
         self.best_score = state_dict.get("best_score")
         self.best_epoch = state_dict.get("best_epoch")
         self.wait = int(state_dict.get("wait", 0))
@@ -450,8 +475,16 @@ class ModelCheckpoint(Callback):
     def state_dict(self) -> dict[str, Any]:
         return {
             "callback_type": type(self).__name__,
+            "model_id": self.model_id,
+            "task": self.task,
+            "architecture_name": self.architecture_name,
             "monitor": self.monitor,
             "mode": self.mode,
+            "save_best_only": self.save_best_only,
+            "save_optimizer": self.save_optimizer,
+            "save_scheduler": self.save_scheduler,
+            "save_history": self.save_history,
+            "save_rng_state": self.save_rng_state,
             "best_score": self.best_score,
             "best_epoch": self.best_epoch,
             "last_saved_path": self.last_saved_path,
@@ -464,6 +497,30 @@ class ModelCheckpoint(Callback):
             or ("mode" in state_dict and state_dict.get("mode") != self.mode)
         ):
             raise UVMCheckpointError("ModelCheckpoint monitor/mode mismatch in state_dict.")
+        for str_key in ("model_id", "task", "architecture_name"):
+            if str_key in state_dict:
+                saved_str = state_dict[str_key]
+                expected_str = getattr(self, str_key)
+                if not isinstance(saved_str, str) or saved_str != expected_str:
+                    raise UVMCheckpointError(
+                        f"ModelCheckpoint {str_key} mismatch: expected {expected_str!r}, "
+                        f"got {saved_str!r}."
+                    )
+        for bool_key in (
+            "save_best_only",
+            "save_optimizer",
+            "save_scheduler",
+            "save_history",
+            "save_rng_state",
+        ):
+            if bool_key in state_dict:
+                saved_bool = state_dict[bool_key]
+                expected_bool = getattr(self, bool_key)
+                if not isinstance(saved_bool, bool) or saved_bool is not expected_bool:
+                    raise UVMCheckpointError(
+                        f"ModelCheckpoint {bool_key} mismatch: expected {expected_bool!r}, "
+                        f"got {saved_bool!r}."
+                    )
         self.best_score = state_dict.get("best_score")
         self.best_epoch = state_dict.get("best_epoch")
         self.last_saved_path = state_dict.get("last_saved_path")
@@ -518,6 +575,13 @@ class LearningRateMonitor(Callback):
 
     def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
         super().load_state_dict(state_dict)
+        if "record_batches" in state_dict:
+            saved_rb = state_dict["record_batches"]
+            if not isinstance(saved_rb, bool) or saved_rb is not self.record_batches:
+                raise UVMCheckpointError(
+                    f"LearningRateMonitor record_batches mismatch: expected "
+                    f"{self.record_batches!r}, got {saved_rb!r}."
+                )
         raw = state_dict.get("records", [])
         if not isinstance(raw, list):
             raise UVMCheckpointError("LearningRateMonitor 'records' must be a list.")
@@ -580,6 +644,17 @@ class ProgressLogger(Callback):
 
     def load_state_dict(self, state_dict: Mapping[str, Any]) -> None:
         super().load_state_dict(state_dict)
+        if "log_every_epoch" in state_dict:
+            saved_every = state_dict["log_every_epoch"]
+            if (
+                isinstance(saved_every, bool)
+                or not isinstance(saved_every, int)
+                or saved_every != self.log_every_epoch
+            ):
+                raise UVMCheckpointError(
+                    f"ProgressLogger log_every_epoch mismatch: expected "
+                    f"{self.log_every_epoch!r}, got {saved_every!r}."
+                )
         raw = state_dict.get("messages", [])
         if not isinstance(raw, list):
             raise UVMCheckpointError("ProgressLogger 'messages' must be a list.")

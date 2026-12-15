@@ -5,6 +5,7 @@ from __future__ import annotations
 from uvm.core.contracts import (
     LOSS_REDUCTION_MODES,
     ModelSpecAwareTaskProtocol,
+    PredictableTaskProtocol,
     RNGScopedTaskProtocol,
     SchemaAwareTaskProtocol,
     TaskEvalResult,
@@ -80,6 +81,7 @@ __all__ = [
     "ModelSpec",
     "ModelSpecAwareTaskProtocol",
     "OutputSchema",
+    "PredictableTaskProtocol",
     "PreprocessingSpec",
     "RNGScopedTaskProtocol",
     "SchemaAwareTaskProtocol",
