@@ -24,15 +24,25 @@ Error Conditions:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 import torch
 
-from uvm.architectures import UVMBackboneConfig, UVMMnistCNN, build_backbone
+from uvm.architectures import (
+    UVMBackboneConfig,
+    UVMClassifierConfig,
+    UVMFCOSDetectorConfig,
+    UVMMnistCNN,
+    build_backbone,
+    build_classifier,
+    build_fcos_detector,
+)
 from uvm.core.contracts import (
     ModelSpecAwareTaskProtocol,
+    PredictableTaskProtocol,
     TaskEvalResult,
     TrainableTaskProtocol,
 )
@@ -76,13 +86,17 @@ from uvm.training import (
     AdamW,
     Callback,
     CallbackContext,
+    CallbackList,
     CosineAnnealingLR,
     ExponentialLR,
+    LinearLR,
     LRScheduler,
+    MultiStepLR,
     Optimizer,
     StepLR,
     Trainer,
     TrainingHistory,
+    WarmupLRScheduler,
     compute_config_hash,
 )
 
@@ -139,6 +153,42 @@ def _build_uvm_backbone(spec: ModelSpec, device: torch.device | None) -> UVMModu
     return build_backbone(config=cfg, device=device)
 
 
+def _build_uvm_classifier(spec: ModelSpec, device: torch.device | None) -> UVMModule:
+    if spec.output_schema.task_type != "classification":
+        raise UVMConfigError(
+            f"uvm_classifier requires OutputSchema.task_type == 'classification', "
+            f"got {spec.output_schema.task_type!r}."
+        )
+    cfg_raw = dict(unfreeze_to_json(spec.architecture_config, "ModelSpec.architecture_config"))
+    cfg = UVMClassifierConfig.from_dict(cfg_raw)
+    if spec.output_schema.vocabulary is not None:
+        expected_nc = spec.output_schema.vocabulary.num_classes
+        if cfg.num_classes != expected_nc:
+            raise UVMConfigError(
+                f"uvm_classifier num_classes={cfg.num_classes} mismatches "
+                f"vocabulary num_classes={expected_nc}."
+            )
+    return build_classifier(config=cfg, device=device)
+
+
+def _build_uvm_fcos_detector(spec: ModelSpec, device: torch.device | None) -> UVMModule:
+    if spec.output_schema.task_type != "detection":
+        raise UVMConfigError(
+            f"uvm_fcos_detector requires OutputSchema.task_type == 'detection', "
+            f"got {spec.output_schema.task_type!r}."
+        )
+    cfg_raw = dict(unfreeze_to_json(spec.architecture_config, "ModelSpec.architecture_config"))
+    cfg = UVMFCOSDetectorConfig.from_dict(cfg_raw)
+    if spec.output_schema.vocabulary is not None:
+        expected_nc = spec.output_schema.vocabulary.num_classes
+        if cfg.num_classes != expected_nc:
+            raise UVMConfigError(
+                f"uvm_fcos_detector num_classes={cfg.num_classes} mismatches "
+                f"vocabulary num_classes={expected_nc}."
+            )
+    return build_fcos_detector(config=cfg, device=device)
+
+
 class ModelBuilderRegistry:
     """Explicit registry mapping architecture names to deterministic ``UVMModule`` builders.
 
@@ -152,6 +202,8 @@ class ModelBuilderRegistry:
         if register_builtins:
             self.register("uvm_mnist_cnn", _build_mnist_cnn)
             self.register("uvm_backbone", _build_uvm_backbone)
+            self.register("uvm_classifier", _build_uvm_classifier)
+            self.register("uvm_fcos_detector", _build_uvm_fcos_detector)
 
     def register(
         self,
@@ -233,6 +285,103 @@ def _build_optimizer_from_spec(
     )
 
 
+def _parse_int_extra(
+    extra: Mapping[str, Any],
+    key: str,
+    default: int | None = None,
+    *,
+    required: bool = False,
+) -> int:
+    if key not in extra or extra[key] is None:
+        if required or default is None:
+            raise UVMConfigError(f"TrainingSpec.extra_config missing required integer {key!r}.")
+        return default
+    raw = extra[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise UVMConfigError(
+            f"TrainingSpec.extra_config[{key!r}] must be an int, got {raw!r}."
+        )
+    return raw
+
+
+def _parse_optional_int_extra(extra: Mapping[str, Any], key: str) -> int | None:
+    if key not in extra or extra[key] is None:
+        return None
+    raw = extra[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise UVMConfigError(
+            f"TrainingSpec.extra_config[{key!r}] must be an int or None, got {raw!r}."
+        )
+    return raw
+
+
+def _parse_float_extra(extra: Mapping[str, Any], key: str, default: float) -> float:
+    if key not in extra or extra[key] is None:
+        return default
+    raw = extra[key]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise UVMConfigError(
+            f"TrainingSpec.extra_config[{key!r}] must be numeric, got {raw!r}."
+        )
+    value = float(raw)
+    if not math.isfinite(value):
+        raise UVMConfigError(
+            f"TrainingSpec.extra_config[{key!r}] must be finite, got {raw!r}."
+        )
+    return value
+
+
+def _parse_milestones_extra(
+    extra: Mapping[str, Any],
+    key: str,
+    *,
+    required: bool = False,
+) -> list[int] | None:
+    if key not in extra or extra[key] is None:
+        if required:
+            raise UVMConfigError(f"TrainingSpec.extra_config missing required {key!r}.")
+        return None
+    raw = extra[key]
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, (list, tuple)):
+        raise UVMConfigError(
+            f"TrainingSpec.extra_config[{key!r}] must be a sequence of ints, got {raw!r}."
+        )
+    milestones: list[int] = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise UVMConfigError(
+                f"TrainingSpec.extra_config[{key!r}] elements must be ints, got {item!r}."
+            )
+        milestones.append(item)
+    return milestones
+
+
+def _resolve_deterministic_sampler(
+    sampler: Any,
+    *,
+    allow_mapping: bool,
+    context: str,
+) -> DeterministicBatchLoader | DeterministicEpochSampler | Mapping[str, Any] | None:
+    if sampler is None:
+        return None
+    if isinstance(sampler, (DeterministicBatchLoader, DeterministicEpochSampler)):
+        return sampler
+    if allow_mapping and isinstance(sampler, Mapping):
+        return sampler
+    if hasattr(sampler, "sampler"):
+        inner = getattr(sampler, "sampler", None)
+        if isinstance(inner, DeterministicEpochSampler):
+            return inner
+        raise UVMConfigError(
+            f"{context}: loader {type(sampler).__name__} has non-deterministic sampler "
+            f"{type(inner).__name__}; expected DeterministicEpochSampler."
+        )
+    raise UVMConfigError(
+        f"{context}: unsupported sampler type {type(sampler).__name__}; expected "
+        "DeterministicBatchLoader or DeterministicEpochSampler."
+    )
+
+
 def _build_scheduler_from_spec(
     optimizer: Optimizer,
     training_spec: TrainingSpec | None,
@@ -242,16 +391,53 @@ def _build_scheduler_from_spec(
     name = training_spec.scheduler_name.strip().lower()
     extra = training_spec.extra_config
     if name in ("step_lr", "steplr"):
-        step_size = int(extra.get("step_size", max(1, training_spec.epochs // 2)))
-        gamma = float(extra.get("gamma", 0.1))
+        step_size = _parse_int_extra(extra, "step_size", max(1, training_spec.epochs // 2))
+        gamma = _parse_float_extra(extra, "gamma", 0.1)
         return StepLR(optimizer, step_size=step_size, gamma=gamma)
+    if name in ("multistep_lr", "multisteplr", "multistep"):
+        milestones = _parse_milestones_extra(extra, "milestones", required=True)
+        assert milestones is not None
+        gamma = _parse_float_extra(extra, "gamma", 0.1)
+        return MultiStepLR(optimizer, milestones=milestones, gamma=gamma)
     if name in ("cosine_annealing_lr", "cosineannealinglr", "cosine"):
-        t_max = int(extra.get("T_max", training_spec.epochs))
-        eta_min = float(extra.get("eta_min", 0.0))
+        t_max = _parse_int_extra(extra, "T_max", training_spec.epochs)
+        eta_min = _parse_float_extra(extra, "eta_min", 0.0)
         return CosineAnnealingLR(optimizer, T_max=t_max, eta_min=eta_min)
     if name in ("exponential_lr", "exponentiallr"):
-        gamma = float(extra.get("gamma", 0.95))
+        gamma = _parse_float_extra(extra, "gamma", 0.95)
         return ExponentialLR(optimizer, gamma=gamma)
+    if name in ("linear_lr", "linearlr", "linear"):
+        start_factor = _parse_float_extra(extra, "start_factor", 1.0 / 3.0)
+        end_factor = _parse_float_extra(extra, "end_factor", 1.0)
+        total_iters = _parse_int_extra(extra, "total_iters", training_spec.epochs)
+        return LinearLR(
+            optimizer,
+            start_factor=start_factor,
+            end_factor=end_factor,
+            total_iters=total_iters,
+        )
+    if name in ("warmup_lr", "warmuplr", "warmup", "warmup_lr_scheduler"):
+        warmup_steps = _parse_int_extra(extra, "warmup_steps", required=True)
+        after_scheduler_raw = extra.get("after_scheduler", "cosine")
+        if not isinstance(after_scheduler_raw, str):
+            raise UVMConfigError(
+                "TrainingSpec.extra_config['after_scheduler'] must be a string, "
+                f"got {after_scheduler_raw!r}."
+            )
+        return WarmupLRScheduler(
+            optimizer,
+            warmup_steps=warmup_steps,
+            after_scheduler=after_scheduler_raw,
+            total_steps=_parse_optional_int_extra(extra, "total_steps"),
+            start_factor=_parse_float_extra(extra, "start_factor", 0.01),
+            end_factor=_parse_float_extra(extra, "end_factor", 1.0),
+            eta_min=_parse_float_extra(extra, "eta_min", 0.0),
+            step_size=_parse_optional_int_extra(extra, "step_size"),
+            milestones=_parse_milestones_extra(extra, "milestones", required=False),
+            gamma=_parse_float_extra(extra, "gamma", 0.1),
+            after_total_iters=_parse_optional_int_extra(extra, "after_total_iters"),
+            after_end_factor=_parse_float_extra(extra, "after_end_factor", 0.0),
+        )
     raise UVMConfigError(
         f"Unsupported scheduler_name in TrainingSpec: {training_spec.scheduler_name!r}."
     )
@@ -376,6 +562,11 @@ class _ProgressTrackerCallback(Callback):
     def __init__(self, initial_epoch: int, initial_global_step: int) -> None:
         self.final_epoch = initial_epoch
         self.final_global_step = initial_global_step
+
+    def on_batch_end(
+        self, batch_idx: int, batch_metrics: Any, context: CallbackContext
+    ) -> None:
+        self.final_global_step = context.global_step
 
     def on_epoch_end(
         self, epoch: int, metrics: Any, context: CallbackContext
@@ -509,6 +700,20 @@ class ModelInstance:
     def __call__(self, x: torch.Tensor) -> Any:
         return self.forward(x)
 
+    def predict(self, inputs: Any, **kwargs: Any) -> Any:
+        """Delegate structured inference to ``self.task.predict`` inside ``scope`` lifecycle."""
+        self._scope.require_usable()
+        if self._task is None:
+            raise UVMConfigError(
+                f"ModelInstance {self.model_id!r} cannot predict without a compatible task."
+            )
+        if not isinstance(self._task, PredictableTaskProtocol):
+            raise UVMConfigError(
+                f"ModelInstance {self.model_id!r} task {type(self._task).__name__} does not "
+                "implement PredictableTaskProtocol.predict()."
+            )
+        return self._task.predict(self._model, inputs, **kwargs)
+
     def train(
         self,
         train_loader: Iterable[Any],
@@ -520,7 +725,7 @@ class ModelInstance:
         grad_clip_max_norm: float | None = None,
         grad_clip_norm_type: float = 2.0,
         grad_clip_value: float | None = None,
-        callbacks: Sequence[Callback] | None = None,
+        callbacks: Sequence[Callback] | CallbackList | None = None,
         custom_metric_fn: Any | None = None,
         auto_checkpoint: bool = False,
         checkpoint_metrics: Mapping[str, Any] | None = None,
@@ -544,9 +749,14 @@ class ModelInstance:
             bind_rng(self._rng)
 
         tracker = _ProgressTrackerCallback(self._current_epoch, self._global_step)
-        cb_list: list[Callback] = [tracker]
+        user_callbacks: CallbackList | None = None
         if callbacks is not None:
-            cb_list.extend(callbacks)
+            user_callbacks = (
+                callbacks if isinstance(callbacks, CallbackList) else CallbackList(callbacks)
+            )
+        cb_list: list[Callback] = [tracker]
+        if user_callbacks is not None:
+            cb_list.extend(user_callbacks.callbacks)
 
         self._scope.set_lifecycle(InstanceLifecycle.TRAINING)
         try:
@@ -572,14 +782,15 @@ class ModelInstance:
                 start_global_step=self._global_step,
                 custom_metric_fn=custom_metric_fn,
             )
-            self._current_epoch = tracker.final_epoch
-            self._global_step = tracker.final_global_step
             self._scope.refresh_ownership(self._device)
             self._scope.set_lifecycle(InstanceLifecycle.PAUSED)
         except Exception:
             if not self._scope.is_closed and not self._scope.is_failed:
                 self._scope.set_lifecycle(InstanceLifecycle.PAUSED)
             raise
+        finally:
+            self._current_epoch = tracker.final_epoch
+            self._global_step = tracker.final_global_step
 
         if auto_checkpoint:
             metrics_to_save: dict[str, Any] = (
@@ -592,14 +803,22 @@ class ModelInstance:
                 metrics_to_save.setdefault("train_loss", latest_rec.train_loss)
                 if latest_rec.val_accuracy is not None:
                     metrics_to_save.setdefault("val_accuracy", latest_rec.val_accuracy)
-            sampler_obj = (
-                train_loader
-                if isinstance(train_loader, (DeterministicBatchLoader, DeterministicEpochSampler))
-                else None
-            )
+                for m_key, m_val in latest_rec.val_metrics.items():
+                    if isinstance(m_val, (int, float)) and not isinstance(m_val, bool):
+                        f_val = float(m_val)
+                        if math.isfinite(f_val):
+                            metrics_to_save.setdefault(m_key, f_val)
+            sampler_obj: DeterministicBatchLoader | DeterministicEpochSampler | None = None
+            if isinstance(train_loader, (DeterministicBatchLoader, DeterministicEpochSampler)):
+                sampler_obj = train_loader
+            elif hasattr(train_loader, "sampler"):
+                inner_sampler = getattr(train_loader, "sampler", None)
+                if isinstance(inner_sampler, DeterministicEpochSampler):
+                    sampler_obj = inner_sampler
             self.checkpoint(
                 metrics=metrics_to_save,
                 sampler=sampler_obj,
+                callbacks=user_callbacks,
                 strict_durability=strict_durability,
                 auto_compact=compact_after_checkpoint,
             )
@@ -613,14 +832,18 @@ class ModelInstance:
         global_step: int | None = None,
         metrics: Mapping[str, Any] | None = None,
         sampler: (
-            DeterministicBatchLoader | DeterministicEpochSampler | Mapping[str, Any] | None
+            DeterministicBatchLoader | DeterministicEpochSampler | Mapping[str, Any] | Any | None
         ) = None,
+        callbacks: Sequence[Callback] | CallbackList | None = None,
         strict_durability: bool = True,
         auto_compact: bool = False,
     ) -> PublicationOutcome:
         """Atomically publish a new committed generation snapshot reusing ``writer_lease``."""
         writer_lease = self._scope.require_writable()
         self._scope.refresh_ownership(self._device)
+        resolved_sampler = _resolve_deterministic_sampler(
+            sampler, allow_mapping=True, context="ModelInstance.checkpoint"
+        )
         outcome = publish_generation_snapshot(
             self._workspace,
             self._model,
@@ -631,7 +854,8 @@ class ModelInstance:
             metrics=metrics,
             history=self._history,
             scoped_rng_state=self._rng,
-            sampler=sampler,
+            sampler=resolved_sampler,
+            callbacks=callbacks,
             strict_durability=strict_durability,
             writer_lease=writer_lease,
             auto_compact=auto_compact,
@@ -974,7 +1198,8 @@ class ModelInstanceFactory:
         scheduler: LRScheduler | None = None,
         task: TrainableTaskProtocol | None = None,
         device: str | torch.device | None = None,
-        sampler: DeterministicBatchLoader | DeterministicEpochSampler | None = None,
+        sampler: DeterministicBatchLoader | DeterministicEpochSampler | Any | None = None,
+        callbacks: Sequence[Callback] | CallbackList | None = None,
         require_exact_device_rng: bool = False,
         restore_global_rng: bool = False,
         allow_partial_cuda_rng_restore: bool = False,
@@ -997,6 +1222,10 @@ class ModelInstanceFactory:
             )
         )
 
+        resolved_sampler = _resolve_deterministic_sampler(
+            sampler, allow_mapping=False, context="ModelInstanceFactory.resume"
+        )
+        assert not isinstance(resolved_sampler, Mapping)
         writer_lease = acquire_writer_admission(
             ws.root, purpose="writer_session", timeout_seconds=timeout_seconds
         )
@@ -1010,7 +1239,8 @@ class ModelInstanceFactory:
                 scheduler=built_scheduler,
                 scoped_rng_context=rng,
                 require_exact_device_rng=require_exact_device_rng,
-                sampler=sampler,
+                sampler=resolved_sampler,
+                callbacks=callbacks,
                 device=target_dev,
                 strict=strict,
                 restore_rng=restore_global_rng,

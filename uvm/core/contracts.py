@@ -211,3 +211,11 @@ class RNGScopedTaskProtocol(TrainableTaskProtocol, Protocol):
 
     def bind_rng_context(self, rng_context: ScopedRNGContext | None) -> None:
         """Attach or clear the isolated ``ScopedRNGContext`` for task execution."""
+
+
+@runtime_checkable
+class PredictableTaskProtocol(Protocol):
+    """Structural extension for tasks supporting structured inference via ``predict``."""
+
+    def predict(self, model: UVMModule, inputs: Any, **kwargs: Any) -> Any:
+        """Run inference on ``inputs`` using ``model`` and return a validated prediction."""

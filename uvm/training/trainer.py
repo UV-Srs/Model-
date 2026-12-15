@@ -572,6 +572,11 @@ class Trainer:
             set_epoch_fn = getattr(train_loader, "set_epoch", None)
             if callable(set_epoch_fn):
                 set_epoch_fn(epoch_idx - 1)
+            else:
+                loader_sampler = getattr(train_loader, "sampler", None)
+                set_sampler_epoch = getattr(loader_sampler, "set_epoch", None)
+                if callable(set_sampler_epoch):
+                    set_sampler_epoch(epoch_idx - 1)
             self.callbacks.on_epoch_begin(epoch_idx, context)
 
             epoch_lr = self.optimizer.get_lr()
