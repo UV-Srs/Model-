@@ -2,11 +2,43 @@
 
 from __future__ import annotations
 
+from uvm.evaluation.diagnostics import (
+    KNOWN_METRIC_SPECS,
+    ClassificationDiagnostics,
+    ComparisonOutcome,
+    DetectionDiagnostics,
+    EvaluationDiagnosticReport,
+    EvaluationSnapshot,
+    GeneralizationGapReport,
+    MetricDiagnostic,
+    MetricDirection,
+    MetricSpec,
+    ModelComparisonEntry,
+    ModelComparisonReport,
+    analyze_evaluation,
+    analyze_generalization_gap,
+    compare_evaluations,
+)
 from uvm.evaluation.evaluator import EvaluationResult, evaluate_classifier
 from uvm.evaluation.tasks import LegacyClassificationTask
 
 __all__ = [
+    "KNOWN_METRIC_SPECS",
+    "ClassificationDiagnostics",
+    "ComparisonOutcome",
+    "DetectionDiagnostics",
+    "EvaluationDiagnosticReport",
     "EvaluationResult",
+    "EvaluationSnapshot",
+    "GeneralizationGapReport",
     "LegacyClassificationTask",
+    "MetricDiagnostic",
+    "MetricDirection",
+    "MetricSpec",
+    "ModelComparisonEntry",
+    "ModelComparisonReport",
+    "analyze_evaluation",
+    "analyze_generalization_gap",
+    "compare_evaluations",
     "evaluate_classifier",
 ]
