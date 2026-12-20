@@ -2,7 +2,7 @@
 
 An independently engineered, modular AI model architecture ecosystem designed from first principles—starting with computer vision and engineered to expand into NLP, audio, and additional modalities.
 
-> **Current Status:** **UVM Core v0.2** (`v0.2.0`, verified `main` commit `f505324`), **UVM GPU Foundation**, and **UVM Core v0.1** (`v0.1.0`) are merged and validated on `main` across local CPU (`78 passed, 24 CUDA skipped`) and physical Google Colab NVIDIA Tesla T4 (`102 passed`, `24 CUDA passed`, `ruff` & `mypy` clean, `max_abs_diff=0.00e+00`). Ready for `v0.2.0` release tagging; **UVM Backbone v0.1** remains `Not Started` pending owner approval. **UVM Foundation** is approved and closed.
+> **Current Status:** **UVM Core v0.1–v0.2**, **GPU Foundation**, **Backbone v0.1**, **Core Training**, **IMI**, **Vision v0.1–v0.2** (Classification & FCOS Detection), **Geometry v0.1**, **Trainer v0.1**, and **Deploy v0.1** (PR #15, `cf6f69b`) are merged on `main`. Verified on local CPU (`438 passed, 136 skipped, 0 failed`: 134 CUDA-unavailable skips + 2 Windows symlink-privilege skips; `ruff` & strict `mypy` clean across 119 source files). Physical CUDA validation was completed on `Core v0.2` (Google Colab Tesla T4) and remains pending for post-Core-v0.2 milestones. **UVM Studio v0.1** (`v0.8.0`) has `Not Started`.
 
 ---
 
@@ -21,34 +21,36 @@ Milestone names describe development goals; released software uses semantic vers
 | # | Milestone | Target Release | Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | Pre-release baseline | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Validated on main (v0.2.0 Release Ready)` |
-| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
-| 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
-| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
-| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Not Started` |
-| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Not Started` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Merged & Validated on main` |
+| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Merged on main` |
+| 5 | **UVM Vision v0.1 & v0.2** | `v0.4.0` | `Merged on main (Classification & FCOS Detection)` |
+| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Merged on main` |
+| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Merged on main` |
+| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Merged on main (PR #15)` |
 | 9 | **UVM Studio v0.1** | `v0.8.0` | `Not Started` |
 | 10 | **UVM Multimodal v0.1** | `v1.0.0` | `Not Started` |
 
+### Vision Capability Status
+
+- **Implemented & Tested:** Image Classification (`UVMClassifier`, `UVMMnistCNN`), Object Detection (`UVMFCOSDetector`), Geometric Measurement (`uvm.geometry`: calibration, edge extraction, line/circle/ellipse fitting, propagated uncertainty, tolerance evaluation).
+- **Missing (Not Yet Implemented):** Object Counting, Instance Segmentation, Semantic Segmentation, Keypoint Detection, Object Tracking, Anomaly Detection, Standalone Regression.
+
 ---
 
-## Quickstart (`UVM Core v0.2` — `v0.2.0`)
+## Quickstart (`main` — Post-Deploy v0.1)
 
 ```powershell
-# Activate the isolated Python 3.11 environment
-.\.venv\Scripts\Activate.ps1
+# Run the automated test suite and static checks using the isolated .venv
+.\.venv\Scripts\pytest.exe -v
+.\.venv\Scripts\ruff.exe check uvm tests examples
+.\.venv\Scripts\mypy.exe uvm
 
 # Run the custom CNN benchmark (synthetic 28x28 10-class digits, or local IDX files in datasets/mnist/)
-python examples/train_mnist_cnn.py --synthetic --epochs 6
+.\.venv\Scripts\python.exe examples/train_mnist_cnn.py --synthetic --epochs 6
 
 # Run the Core v0.2 residual CNN + scheduler + clipping + callbacks + resume verification script
-python examples/train_core_v0_2.py --epochs 6
-
-# Run the automated test suite and static checks
-pytest -v
-ruff check .
-mypy uvm
+.\.venv\Scripts\python.exe examples/train_core_v0_2.py --epochs 6
 ```
 
 ---

@@ -1,6 +1,6 @@
 # UVM — Development Roadmap
 
-**Document Status:** `UVM Core v0.1`, `UVM GPU Foundation` & `UVM Core v0.2` (`v0.2.0`) Validated on `main`; `UVM Backbone v0.1` Not Started  
+**Document Status:** `UVM Core v0.1` through `UVM Deploy v0.1` Merged on `main` (PR #15 `cf6f69b`); `UVM Studio v0.1` Not Started
 **Versioning Policy:** Development goals are tracked by named **Milestones**. Shipped software releases follow **Semantic Versioning** (`v0.1.0`, `v0.2.0`, `v1.0.0`, etc.). Milestone names describe development goals; release versions describe actual released software.  
 **Governance Rule:** Do not begin the next milestone until the current milestone has passed its acceptance criteria and received project-owner approval.
 
@@ -11,13 +11,13 @@
 | # | Milestone Name | Target Release | Completion Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | `v0.0.1-plan` (Docs & Repo Structure) | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main (Release Tag Pending)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Validated on main (v0.2.0 Release Ready)` |
-| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
-| 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
-| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
-| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Not Started` |
-| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Not Started` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Merged & Validated on main` |
+| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Merged on main` |
+| 5 | **UVM Vision v0.1 & v0.2** | `v0.4.0` | `Merged on main (Classification & FCOS Detection)` |
+| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Merged on main` |
+| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Merged on main` |
+| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Merged on main (PR #15)` |
 | 9 | **UVM Studio v0.1** | `v0.8.0` | `Not Started` |
 | 10 | **UVM Multimodal v0.1** | `v1.0.0` | `Not Started` |
 
@@ -107,7 +107,7 @@
 
 ## 4. UVM Backbone v0.1
 
-- **Completion Status:** `Implemented (Branch uvm/backbone-0.1 — Awaiting Owner Review)`
+- **Completion Status:** `Merged on main` (PR #5)
 - **Target Release:** `v0.3.0`
 - **Objectives:**
   - Design and implement UVM's own original configurable multi-scale CNN backbone without copying pretrained architectures.
@@ -126,9 +126,9 @@
 
 ---
 
-## 5. UVM Vision v0.1
+## 5. UVM Vision v0.1 & v0.2
 
-- **Completion Status:** `Not Started`
+- **Completion Status:** `Merged on main` (PR #9, PR #10, PR #11, PR #12 — Classification & FCOS Detection implemented and tested; Counting, Semantic/Instance Segmentation, Keypoints, Tracking, Anomaly, and Regression deferred)
 - **Target Release:** `v0.4.0`
 - **Objectives:**
   - Implement independently testable computer vision task modules—each with dedicated output heads, losses, label contracts, postprocessors, and scientific evaluation metrics—and algorithmic+neural object tracking.
@@ -155,7 +155,7 @@
 
 ## 6. UVM Geometry v0.1
 
-- **Completion Status:** `Not Started`
+- **Completion Status:** `Merged on main` (PR #13 — Classical geometry primitives, calibration, edge extraction, shape fitting, measurement, propagated uncertainty, tolerance, and Vision bridge)
 - **Target Release:** `v0.5.0`
 - **Objectives:**
   - Implement UVM's geometric computation and calibrated physical measurement subsystem, combining learned geometry predictions with a calibrated mathematical measurement engine.
@@ -175,7 +175,7 @@
 
 ## 7. UVM Trainer v0.1
 
-- **Completion Status:** `Not Started`
+- **Completion Status:** `Merged on main` (PR #14 — Generic dataset splits, Vision format converters, deterministic augmentations, T4 evaluation diagnostics, and unified `uvm.api`)
 - **Target Release:** `v0.6.0`
 - **Objectives:**
   - Deliver the universal dataset validation, conversion, preprocessing, augmentation, training, evaluation, and unified high-level task API subsystem.
@@ -198,7 +198,7 @@
 
 ## 8. UVM Deploy v0.1
 
-- **Completion Status:** `Not Started`
+- **Completion Status:** `Merged on main` (PR #15 — Portable `.pt`/optional `safetensors` weights, atomic deployment bundles, ONNX export with mandatory `onnxruntime` parity gate, standalone `DeployedPredictor`, and `uvm.api.deployment`)
 - **Target Release:** `v0.7.0`
 - **Objectives:**
   - Deliver independent model packaging, standalone inference, native & ONNX export, and mandatory export parity validation for using trained models outside UVM.
