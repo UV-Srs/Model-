@@ -11,6 +11,11 @@ from uvm.api.config import (
     save_config_json,
 )
 from uvm.api.data import PreparedDatasetBundle, prepare_dataset
+from uvm.api.deployment import (
+    export_for_deployment,
+    load_deployed_model,
+    predict_deployed,
+)
 from uvm.api.evaluation import EvaluationRunResult, compare_models, evaluate_model
 from uvm.api.training import TrainingRunResult, train_model
 
@@ -24,7 +29,10 @@ __all__ = [
     "TrainingRunResult",
     "compare_models",
     "evaluate_model",
+    "export_for_deployment",
     "load_config_json",
+    "load_deployed_model",
+    "predict_deployed",
     "prepare_dataset",
     "save_config_json",
     "train_model",
