@@ -1,6 +1,6 @@
 # UVM — Verified Dependency Graph
 
-**Applies To:** `UVM Core Training Extensions` (`core-training`)
+**Applies To:** `UVM Deploy v0.1` (`main`, PR #15 `cf6f69b`)
 **Verification Basis:** Direct inspection of every `import` and `from ... import` statement across `uvm/**/*.py` plus `tests/integration/test_trainer_accumulation_and_resume.py` and `test_backbone_architecture_boundaries.py`.
 
 ---
@@ -93,7 +93,8 @@ flowchart TD
 4. `uvm.architectures` imports only from `uvm.core` and `uvm.layers` (never `uvm.tasks`, `uvm.training`, `uvm.evaluation`, or `uvm.data`).
 5. `uvm.training` depends solely on `uvm.core.contracts.TrainableTaskProtocol` for generic task execution (never importing `uvm.tasks`, `uvm.ops`, or `uvm.data`).
 6. `uvm.evaluation` never imports from `uvm.training`.
-7. **Zero circular imports** exist across the codebase.
+7. `uvm.inference` never imports `uvm.training`, `uvm.data`, `uvm.instances`, or `uvm.api`; lower packages never import `uvm.inference`.
+8. **Zero circular imports** exist across the codebase.
 
 ### Resolved Internal Coupling Notes (`uvm/core` Cleanup)
 - `parse_pair` and `assert_finite` now live in `uvm.core.validation` (with thin backward-compatible re-exports in `uvm.ops`).
@@ -108,11 +109,11 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **Core Runtime** | `torch==2.15.0`, `numpy==2.2.6` | Tensor memory, hardware dispatch, autograd (`torch`); binary/array interop (`numpy`) | Yes (`torch 2.15.0+cpu`, `numpy 2.2.6`) |
 | **Dev & QA (`[dev]`)** | `pytest==9.2.0`, `ruff>=0.8.0`, `mypy>=1.13.0` | Automated testing, PEP 8/lint checks, strict static typing | Yes (`pytest 9.2.0`, `ruff 0.17.6`, `mypy 2.4.1`) |
-| **Data & Config (`[data]`)** | `pillow==12.3.0`, `PyYAML==6.0.3`, `pydantic==2.11.10` | Image decoding and YAML/schema validation (**UVM Trainer v0.1**) | Optional / Deferred |
-| **Export (`[export]`)** | `safetensors==0.8.0`, `onnx==1.23.2`, `onnxruntime==1.21.1` | Independent weight serialization & ONNX parity (**UVM Deploy v0.1**) | Optional / Deferred |
+| **Data & Config (`[data]`)** | `pillow==12.3.0`, `PyYAML==6.0.3` | Image decoding and YAML parsing (**UVM Vision / Trainer v0.1**) | Yes (`Pillow 12.3.0`, `PyYAML 6.0.3`) |
+| **Export (`[export]`)** | `safetensors==0.8.0`, `onnx==1.23.2`, `onnxruntime==1.21.1` | Independent weight serialization & ONNX parity (**UVM Deploy v0.1**) | Yes for `onnx==1.23.2`, `onnxruntime==1.21.1`; `safetensors` optional |
 | **Platform (`[platform]`)** | `fastapi==0.141.1`, `uvicorn==0.54.0` | Private web API & dashboard (**UVM Studio v0.1**) | Optional / Deferred |
 
 ### Explicitly Prohibited Dependencies inside `uvm/`
 - `torchvision.models`, `timm`, `ultralytics`, `segmentation_models_pytorch`, `transformers` pretrained architectures/weights.
-- `torch.nn.Module`, `torch.nn.Parameter`, `torch.nn.*` layers/losses, and `torch.optim.*` optimizers.
+- `torch.nn.Module`, `torch.nn.Parameter`, `torch.nn.*` layers/losses, and `torch.optim.*` optimizers (only exception: isolated export-only ONNX shim in `uvm/export/onnx.py`).
 

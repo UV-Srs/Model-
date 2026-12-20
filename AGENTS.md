@@ -19,13 +19,13 @@ Always use the official named milestones (never generic numbered phase labels):
 | # | Milestone | Target Release | Current Status |
 | :-: | :--- | :--- | :--- |
 | 1 | **UVM Foundation** | `v0.0.1-plan` | `Completed (Approved)` |
-| 2 | **UVM Core v0.1** | `v0.1.0` | `Implemented (Awaiting Owner Review)` |
-| 3 | **UVM Core v0.2** | `v0.2.0` | `Not Started` |
-| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Not Started` |
-| 5 | **UVM Vision v0.1** | `v0.4.0` | `Not Started` |
-| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Not Started` |
-| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Not Started` |
-| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Not Started` |
+| 2 | **UVM Core v0.1** | `v0.1.0` | `Merged on main` |
+| 3 | **UVM Core v0.2** | `v0.2.0` | `Merged & Validated on main` |
+| 4 | **UVM Backbone v0.1** | `v0.3.0` | `Merged on main` |
+| 5 | **UVM Vision v0.1 & v0.2** | `v0.4.0` | `Merged on main (Classification & FCOS Detection)` |
+| 6 | **UVM Geometry v0.1** | `v0.5.0` | `Merged on main` |
+| 7 | **UVM Trainer v0.1** | `v0.6.0` | `Merged on main` |
+| 8 | **UVM Deploy v0.1** | `v0.7.0` | `Merged on main (PR #15)` |
 | 9 | **UVM Studio v0.1** | `v0.8.0` | `Not Started` |
 | 10 | **UVM Multimodal v0.1** | `v1.0.0` | `Not Started` |
 
@@ -37,24 +37,28 @@ Always use the official named milestones (never generic numbered phase labels):
 
 Only describe code as existing when it is actually present in `uvm/`:
 
-- **Implemented (`UVM Core v0.1` — `v0.1.0`):**
-  - `uvm/core/`: `UVMParameter`, `UVMModule`, `resolve_device`, `is_cuda_available`, `get_device_info`, `ensure_same_device`, `set_seed`, `generate_model_id`, `parse_pair`, `assert_finite`, `UVMError` hierarchy.
-  - `uvm/ops/`: `linear`, `conv2d`, `relu`, `max_pool2d`, `flatten`, `log_softmax`, `cross_entropy_loss` (plus re-exported `assert_finite`).
-  - `uvm/layers/`: `init` (`calculate_fan_in_and_fan_out`, `zeros_`, `ones_`, `uniform_`, `normal_`, `xavier_*`, `kaiming_*`), `Linear`, `Conv2d`, `ReLU`, `MaxPool2d`, `shape.Flatten`, `Sequential`, `CrossEntropyLoss`.
-  - `uvm/architectures/`: `UVMMnistCNN`.
-  - `uvm/data/`: `mnist` (`load_idx_images`, `load_idx_labels`, `load_mnist_idx_dataset`), `synthetic` (`make_synthetic_digit_batches`).
-  - `uvm/training/`: `Optimizer`, `SGD`, `Adam`, `EpochMetrics`, `train_one_epoch`, `Trainer`, `save_checkpoint`, `load_checkpoint`, `save_independent_model`.
-  - `uvm/evaluation/`: `EvaluationResult`, `evaluate_classifier`.
-  - `examples/train_mnist_cnn.py`, `tests/`.
-- **Directory Skeleton Only (Not Yet Implemented):**
-  - `uvm/geometry/` (**UVM Geometry v0.1**), `uvm/tasks/` (**UVM Vision v0.1** & **UVM Geometry v0.1**), `uvm/inference/` & `uvm/export/` (**UVM Deploy v0.1**), `uvm/api/` (**UVM Trainer v0.1** & **UVM Deploy v0.1**), `configs/`, `notebooks/`.
+- **Implemented (`UVM Core v0.1` through `UVM Deploy v0.1` on `main`):**
+  - `uvm/core/`: `UVMParameter`, `UVMModule`, `resolve_device`, `is_cuda_available`, `get_device_info`, `ensure_same_device`, `move_batch_to_device`, `set_seed`, `reproducibility`, `contracts` (`TrainableTaskProtocol`, `TaskStepResult`, `TaskEvalResult`), `sampling` (`DeterministicEpochSampler`, `DeterministicBatchLoader`), `schema` (`ClassVocabulary`, `OutputSchema`), `specs` (`ModelSpec`, `TrainingSpec`, `DatasetReference`, `PreprocessingSpec`), `validation`, `UVMError` hierarchy.
+  - `uvm/ops/`: `linear`, `conv2d`, `relu`, `leaky_relu`, `silu`, `gelu`, `batch_norm2d`, `layer_norm`, `max_pool2d`, `adaptive_avg_pool2d`, `flatten`, `upsample_nearest2d`, `sigmoid`, `log_softmax`, `cross_entropy_loss`, `binary_cross_entropy_with_logits`, `sigmoid_focal_loss`, `giou_loss`, `boxes` (`box_area`, `box_iou`, `box_ioa`, `generalized_box_iou`), `fcos` (`generate_grid_points`, `assign_fcos_targets`, `encode_fcos_targets`, `decode_fcos_boxes`, `centerness_targets`), `nms` (`non_max_suppression`).
+  - `uvm/layers/`: `init`, `Linear`, `Conv2d`, `ReLU`, `LeakyReLU`, `SiLU`, `GELU`, `BatchNorm2d`, `LayerNorm`, `ResidualBlock`, `ConvBNAct`, `SPPContext`, `MaxPool2d`, `AdaptiveAvgPool2d`, `Flatten`, `UpsampleNearest2d`, `Sequential`, `CrossEntropyLoss`.
+  - `uvm/architectures/`: `UVMMnistCNN`, `UVMBackbone`, `UVMPANNeck`, `UVMClassifier`, `UVMFCOSDetector`.
+  - `uvm/vision/`: `VisionInputSpec`, `VisionImage`, `VisionImageBatch`, `BoundingBoxes`, `DetectionAnnotation`, `DetectionBatch`, adapter protocols, and classification/detection metrics (`compute_classification_metrics`, `compute_detection_metrics`, box `mean_iou`).
+  - `uvm/data/`: `mnist`, `synthetic`, generic `splits` & `transforms`, and `uvm/data/vision/` (Native, YOLO, COCO, Pascal VOC, ImageFolder adapters, EXIF-aligned transforms, collation, `converters`, deterministic `augmentations`, `splits`).
+  - `uvm/tasks/`: `VisionClassificationTask`, `VisionFCOSDetectionTask`, prediction & schema contracts.
+  - `uvm/geometry/`: `core` (2D primitives, pixel-centre convention), `calibration` (`ScaleCalibration`, `CameraCalibration`, `PlanePose`, `PlanarCalibration`), `edges`, `fitting` (line/circle/ellipse + RANSAC), `measurement` (`PropagatedUncertainty`, `ToleranceSpec`), and `vision_bridge`.
+  - `uvm/training/` & `uvm/instances/`: `Optimizer`, `SGD`, `Adam`, `AdamW`, `LRScheduler`, `WarmupLRScheduler`, `clip_grad_*`, `TrainingHistory`, callbacks, `Trainer`, `v1/v2/v3` checkpoints, and IMI workspace/registry/locking/snapshot/evaluation/`ModelInstanceFactory`.
+  - `uvm/evaluation/`: `EvaluationResult`, `evaluate_classifier`, `diagnostics` (`analyze_evaluation`, `compare_evaluations`, `MetricSpec`).
+  - `uvm/export/` & `uvm/inference/`: Portable `.pt`/optional `safetensors` weights, atomic deployment bundles, ONNX export with mandatory `onnxruntime` parity gate (`uvm/export/onnx.py`), and standalone `DeployedPredictor`.
+  - `uvm/api/`: Unified `prepare_dataset`, `train_model`, `evaluate_model`, `compare_models`, `export_for_deployment`, `load_deployed_model`, `predict_deployed`.
+- **Planned / Not Yet Implemented:**
+  - `uvm/platform/` (**UVM Studio v0.1**), `uvm/tensor` & `uvm/autograd` (future independent engine), additional Vision tasks (object counting, semantic/instance segmentation, keypoint detection, tracking, anomaly detection, standalone regression), `configs/`, `notebooks/`.
 
 ---
 
 ## 4. Non-Negotiable Architectural Restrictions
 
 1. **Zero Pretrained Models or Weights:** Never import `torchvision.models`, `timm`, `ultralytics`, `segmentation_models_pytorch`, or pretrained weights inside `uvm/`. All models initialize randomly via `uvm.layers.init`.
-2. **No `torch.nn` / `torch.optim` Shortcuts:** Never subclass `torch.nn.Module`, `torch.nn.Parameter`, or `torch.optim.Optimizer`, and never instantiate `torch.nn.Linear`, `torch.nn.Conv2d`, `torch.nn.CrossEntropyLoss`, etc. `UVMModule` explicitly rejects assigning `torch.nn.Module` or `torch.nn.Parameter`.
+2. **No `torch.nn` / `torch.optim` Shortcuts:** Never subclass `torch.nn.Module`, `torch.nn.Parameter`, or `torch.optim.Optimizer`, and never instantiate `torch.nn.Linear`, `torch.nn.Conv2d`, `torch.nn.CrossEntropyLoss`, etc. `UVMModule` explicitly rejects assigning `torch.nn.Module` or `torch.nn.Parameter`. (The only documented exception is the export-only `torch.nn.Module` adapter and scoped `torch.nn.functional` op shims strictly isolated inside `uvm/export/onnx.py` for TorchScript ONNX export.)
 3. **Current Autograd Boundary:** PyTorch tensors and `torch.autograd` are used for initial gradient computation (`v0.1.0`). Do not claim a custom UVM autograd engine exists yet.
 4. **Strict DAG Dependencies:** Lower layers must never import higher layers (see [docs/DEPENDENCY_GRAPH.md](docs/DEPENDENCY_GRAPH.md)).
 5. **Single Responsibility & Clean Separation:** Never mix architecture definitions with training loops, math ops with model serialization, data loading with inference, or UI with engine internals.
