@@ -5,7 +5,7 @@ Purpose & Shapes:
     wrapping ``torch.nn.*`` modules.
 
 Public Interfaces:
-    ``ReLU``, ``LeakyReLU``, ``Sigmoid``, ``SiLU``, ``GELU``, ``build_activation``.
+    ``ReLU``, ``LeakyReLU``, ``Sigmoid``, ``SiLU``, ``GELU``, ``Softplus``, ``build_activation``.
 
 Dependencies:
     ``math``, ``collections.abc``, ``torch``, ``uvm.core.exceptions``,
@@ -21,7 +21,7 @@ import torch
 
 from uvm.core.exceptions import UVMConfigError
 from uvm.core.module import UVMModule
-from uvm.ops.activations import gelu, leaky_relu, relu, sigmoid, silu
+from uvm.ops.activations import gelu, leaky_relu, relu, sigmoid, silu, softplus
 
 
 class ReLU(UVMModule):
@@ -83,6 +83,36 @@ class GELU(UVMModule):
         return gelu(x)
 
 
+class Softplus(UVMModule):
+    """Elementwise Softplus activation layer: ``(1 / beta) * log(1 + exp(beta * x))``."""
+
+    def __init__(self, beta: float = 1.0, threshold: float = 20.0) -> None:
+        super().__init__()
+        if (
+            isinstance(beta, bool)
+            or not isinstance(beta, (int, float))
+            or not math.isfinite(float(beta))
+            or float(beta) <= 0.0
+        ):
+            raise UVMConfigError(f"beta must be a finite float > 0, got {beta!r}.")
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or not math.isfinite(float(threshold))
+            or float(threshold) <= 0.0
+        ):
+            raise UVMConfigError(f"threshold must be a finite float > 0, got {threshold!r}.")
+        self.beta = float(beta)
+        self.threshold = float(threshold)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply elementwise Softplus to ``x``."""
+        return softplus(x, beta=self.beta, threshold=self.threshold)
+
+    def __repr__(self) -> str:
+        return f"Softplus(beta={self.beta}, threshold={self.threshold})"
+
+
 def build_activation(
     activation: str | Callable[[], UVMModule] | None,
 ) -> UVMModule | None:
@@ -103,9 +133,11 @@ def build_activation(
             return SiLU()
         if key == "gelu":
             return GELU()
+        if key == "softplus":
+            return Softplus()
         raise UVMConfigError(
             f"Unsupported activation {activation!r}; expected 'relu', 'leaky_relu', "
-            "'sigmoid', 'silu', 'gelu', 'none', None, or a Callable[[], UVMModule]."
+            "'sigmoid', 'silu', 'gelu', 'softplus', 'none', None, or a Callable[[], UVMModule]."
         )
     if callable(activation) and not isinstance(activation, UVMModule):
         module = activation()
