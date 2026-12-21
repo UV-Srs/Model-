@@ -421,11 +421,305 @@ def giou_loss(
     return assert_finite(loss.mean(), name="giou_loss")
 
 
+def _prepare_masked_regression_tensors(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    mask: torch.Tensor | None,
+    *,
+    op_name: str,
+    reduction: str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.dtype]:
+    if not isinstance(preds, torch.Tensor) or not isinstance(targets, torch.Tensor):
+        raise UVMConfigError(f"{op_name}() expects torch.Tensor preds and targets.")
+    if not preds.is_floating_point() or not targets.is_floating_point():
+        raise UVMConfigError(
+            f"{op_name}() requires floating-point tensors, got {preds.dtype} and {targets.dtype}."
+        )
+    if preds.shape != targets.shape:
+        raise UVMShapeError(
+            f"{op_name}() preds shape {tuple(preds.shape)} mismatches "
+            f"targets {tuple(targets.shape)}."
+        )
+    if preds.numel() == 0:
+        raise UVMShapeError(f"{op_name}() cannot operate on empty tensors {tuple(preds.shape)}.")
+    if reduction not in {"mean", "sum", "none"}:
+        raise UVMConfigError(
+            f"Unsupported reduction {reduction!r}; expected 'mean', 'sum', or 'none'."
+        )
+    ensure_same_device(preds, targets)
+    compute_dtype = _loss_compute_dtype(torch.promote_types(preds.dtype, targets.dtype))
+
+    mask_bool: torch.Tensor | None = None
+    if mask is not None:
+        if not isinstance(mask, torch.Tensor) or mask.dtype != torch.bool:
+            raise UVMConfigError(f"{op_name}() mask must be a bool torch.Tensor or None.")
+        ensure_same_device(preds, mask)
+        b_shape = _broadcast_mask_shape(tuple(preds.shape), tuple(mask.shape))
+        if b_shape is None:
+            raise UVMShapeError(
+                f"{op_name}() mask shape {tuple(mask.shape)} is not broadcastable to "
+                f"{tuple(preds.shape)}."
+            )
+        mask_bool = mask.reshape(b_shape).expand_as(preds)
+        if bool(mask_bool.any().item()):
+            assert_finite(preds[mask_bool], name=f"{op_name}.preds")
+            assert_finite(targets[mask_bool], name=f"{op_name}.targets")
+        p_work = torch.where(mask_bool, preds.to(dtype=compute_dtype), 0.0)
+        t_work = torch.where(mask_bool, targets.to(dtype=compute_dtype), 0.0)
+    else:
+        assert_finite(preds, name=f"{op_name}.preds")
+        assert_finite(targets, name=f"{op_name}.targets")
+        p_work = preds.to(dtype=compute_dtype)
+        t_work = targets.to(dtype=compute_dtype)
+    return p_work, t_work, mask_bool, compute_dtype
+
+
+def _reduce_masked_loss(
+    elem_loss: torch.Tensor,
+    mask_bool: torch.Tensor | None,
+    *,
+    reduction: str,
+    op_name: str,
+) -> torch.Tensor:
+    if mask_bool is not None:
+        masked = torch.where(mask_bool, elem_loss, 0.0)
+        if reduction == "none":
+            return assert_finite(masked, name=op_name)
+        if reduction == "sum":
+            return assert_finite(masked.sum(), name=op_name)
+        valid_count = int(mask_bool.sum().item())
+        if valid_count == 0:
+            return assert_finite(masked.sum() * 0.0, name=op_name)
+        return assert_finite(masked.sum() / float(valid_count), name=op_name)
+    if reduction == "none":
+        return assert_finite(elem_loss, name=op_name)
+    if reduction == "sum":
+        return assert_finite(elem_loss.sum(), name=op_name)
+    return assert_finite(elem_loss.mean(), name=op_name)
+
+
+def mse_loss(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    mask: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Compute Mean Squared Error loss with optional boolean validity mask."""
+    p_work, t_work, mask_bool, _ = _prepare_masked_regression_tensors(
+        preds, targets, mask, op_name="mse_loss", reduction=reduction
+    )
+    diff = p_work - t_work
+    return _reduce_masked_loss(diff * diff, mask_bool, reduction=reduction, op_name="mse_loss")
+
+
+def l1_loss(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    mask: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Compute L1 (Mean Absolute Error) loss with optional boolean validity mask."""
+    p_work, t_work, mask_bool, _ = _prepare_masked_regression_tensors(
+        preds, targets, mask, op_name="l1_loss", reduction=reduction
+    )
+    return _reduce_masked_loss(
+        torch.abs(p_work - t_work), mask_bool, reduction=reduction, op_name="l1_loss"
+    )
+
+
+def huber_loss(
+    preds: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    delta: float = 1.0,
+    mask: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Compute Huber (Smooth L1) loss with threshold ``delta > 0`` and optional mask."""
+    if isinstance(delta, bool) or not isinstance(delta, (int, float)):
+        raise UVMConfigError(f"huber_loss() delta must be finite float > 0, got {delta!r}.")
+    delta_f = float(delta)
+    if not math.isfinite(delta_f) or delta_f <= 0.0:
+        raise UVMConfigError(f"huber_loss() delta must be finite float > 0, got {delta!r}.")
+    p_work, t_work, mask_bool, _ = _prepare_masked_regression_tensors(
+        preds, targets, mask, op_name="huber_loss", reduction=reduction
+    )
+    abs_err = torch.abs(p_work - t_work)
+    quad = 0.5 * abs_err * abs_err
+    lin = delta_f * (abs_err - 0.5 * delta_f)
+    elem = torch.where(abs_err <= delta_f, quad, lin)
+    return _reduce_masked_loss(elem, mask_bool, reduction=reduction, op_name="huber_loss")
+
+
+def _validate_segmentation_inputs(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int,
+    op_name: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if not isinstance(logits, torch.Tensor) or not isinstance(targets, torch.Tensor):
+        raise UVMConfigError(f"{op_name}() expects torch.Tensor logits and targets.")
+    if not logits.is_floating_point():
+        raise UVMConfigError(
+            f"{op_name}() requires floating-point logits, got {logits.dtype}."
+        )
+    if targets.is_floating_point() or targets.dtype == torch.bool:
+        raise UVMConfigError(
+            f"{op_name}() requires integer targets, got {targets.dtype}."
+        )
+    if logits.ndim != 4:
+        raise UVMShapeError(
+            f"{op_name}() expects 4D logits (N, C, H, W), got {tuple(logits.shape)}."
+        )
+    n, c, h, w = logits.shape
+    if n == 0 or c == 0 or h == 0 or w == 0:
+        raise UVMShapeError(
+            f"{op_name}() requires non-empty (N, C, H, W), got {tuple(logits.shape)}."
+        )
+    if targets.ndim != 3 or tuple(targets.shape) != (n, h, w):
+        raise UVMShapeError(
+            f"{op_name}() targets shape mismatch: expected {(n, h, w)}, got {tuple(targets.shape)}."
+        )
+    if isinstance(ignore_index, bool) or not isinstance(ignore_index, int):
+        raise UVMConfigError(f"{op_name}() ignore_index must be an int, got {ignore_index!r}.")
+    if 0 <= ignore_index < c:
+        raise UVMConfigError(
+            f"{op_name}() ignore_index={ignore_index} cannot overlap valid class range [0, {c})."
+        )
+    ensure_same_device(logits, targets)
+    valid_mask = targets != ignore_index
+    if bool(valid_mask.any().item()):
+        valid_vals = targets[valid_mask]
+        min_v = int(valid_vals.min().item())
+        max_v = int(valid_vals.max().item())
+        if min_v < 0 or max_v >= c:
+            raise UVMDataValidationError(
+                f"{op_name}() target class index out of range [0, {c}) "
+                f"(excluding ignore_index={ignore_index}): observed min={min_v}, max={max_v}."
+            )
+    return valid_mask, targets.long()
+
+
+def pixel_cross_entropy_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = 255,
+    class_weights: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Compute pixel-wise multi-class cross-entropy over ``(N, C, H, W)`` logits."""
+    if reduction not in {"mean", "sum", "none"}:
+        raise UVMConfigError(
+            f"Unsupported reduction {reduction!r}; expected 'mean', 'sum', or 'none'."
+        )
+    valid_mask, targets_long = _validate_segmentation_inputs(
+        logits, targets, ignore_index=ignore_index, op_name="pixel_cross_entropy_loss"
+    )
+    compute_dtype = _loss_compute_dtype(logits.dtype)
+    log_probs = log_softmax(logits.to(dtype=compute_dtype), dim=1)
+
+    safe_targets = torch.where(valid_mask, targets_long, 0)
+    nll = -torch.gather(log_probs, dim=1, index=safe_targets.unsqueeze(1)).squeeze(1)
+
+    if class_weights is not None:
+        if not isinstance(class_weights, torch.Tensor) or not class_weights.is_floating_point():
+            raise UVMConfigError("class_weights must be a floating-point torch.Tensor or None.")
+        ensure_same_device(logits, class_weights)
+        if class_weights.ndim != 1 or class_weights.shape[0] != logits.shape[1]:
+            raise UVMShapeError(
+                f"class_weights shape mismatch: expected ({logits.shape[1]},), "
+                f"got {tuple(class_weights.shape)}."
+            )
+        assert_finite(class_weights, name="class_weights")
+        if bool((class_weights < 0).any().item()):
+            raise UVMDataValidationError("class_weights must be non-negative.")
+        w_work = class_weights.to(dtype=compute_dtype)
+        pix_w = torch.where(valid_mask, w_work[safe_targets], 0.0)
+        weighted_nll = nll * pix_w
+        if reduction == "none":
+            return assert_finite(weighted_nll, name="pixel_cross_entropy_loss")
+        if reduction == "sum":
+            return assert_finite(weighted_nll.sum(), name="pixel_cross_entropy_loss")
+        denom = pix_w.sum()
+        if float(denom.item()) <= 0.0:
+            return assert_finite(weighted_nll.sum() * 0.0, name="pixel_cross_entropy_loss")
+        return assert_finite(weighted_nll.sum() / denom, name="pixel_cross_entropy_loss")
+
+    masked_nll = torch.where(valid_mask, nll, 0.0)
+    if reduction == "none":
+        return assert_finite(masked_nll, name="pixel_cross_entropy_loss")
+    if reduction == "sum":
+        return assert_finite(masked_nll.sum(), name="pixel_cross_entropy_loss")
+    valid_count = int(valid_mask.sum().item())
+    if valid_count == 0:
+        return assert_finite(masked_nll.sum() * 0.0, name="pixel_cross_entropy_loss")
+    return assert_finite(masked_nll.sum() / float(valid_count), name="pixel_cross_entropy_loss")
+
+
+def dice_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = 255,
+    include_absent_classes: bool = False,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Compute multi-class soft Dice loss with ignore-index and absent-class policy."""
+    if not isinstance(include_absent_classes, bool):
+        raise UVMConfigError("include_absent_classes must be a bool.")
+    if isinstance(eps, bool) or not isinstance(eps, (int, float)):
+        raise UVMConfigError(f"eps must be a finite float > 0, got {eps!r}.")
+    eps_f = float(eps)
+    if not math.isfinite(eps_f) or eps_f <= 0.0:
+        raise UVMConfigError(f"eps must be a finite float > 0, got {eps!r}.")
+
+    valid_mask, targets_long = _validate_segmentation_inputs(
+        logits, targets, ignore_index=ignore_index, op_name="dice_loss"
+    )
+    compute_dtype = _loss_compute_dtype(logits.dtype)
+    probs = torch.exp(log_softmax(logits.to(dtype=compute_dtype), dim=1))
+
+    valid_count = int(valid_mask.sum().item())
+    if valid_count == 0:
+        return assert_finite(probs.sum() * 0.0, name="dice_loss")
+
+    safe_targets = torch.where(valid_mask, targets_long, 0)
+    one_hot = torch.zeros_like(probs)
+    one_hot.scatter_(1, safe_targets.unsqueeze(1), 1.0)
+    mask_f = valid_mask.unsqueeze(1).to(dtype=compute_dtype)
+
+    p_masked = probs * mask_f
+    g_masked = one_hot * mask_f
+    intersection = (p_masked * g_masked).sum(dim=(0, 2, 3))
+    p_sum = p_masked.sum(dim=(0, 2, 3))
+    g_sum = g_masked.sum(dim=(0, 2, 3))
+
+    dice_per_class = (2.0 * intersection + eps_f) / (p_sum + g_sum + eps_f)
+    if include_absent_classes:
+        loss_val = 1.0 - dice_per_class.mean()
+        return assert_finite(loss_val, name="dice_loss")
+
+    present = g_sum > 0.0
+    if not bool(present.any().item()):
+        return assert_finite(probs.sum() * 0.0, name="dice_loss")
+    loss_val = 1.0 - dice_per_class[present].mean()
+    return assert_finite(loss_val, name="dice_loss")
+
+
 __all__ = [
     "assert_finite",
     "binary_cross_entropy_with_logits",
     "cross_entropy_loss",
+    "dice_loss",
     "giou_loss",
+    "huber_loss",
+    "l1_loss",
     "log_softmax",
+    "mse_loss",
+    "pixel_cross_entropy_loss",
     "sigmoid_focal_loss",
 ]

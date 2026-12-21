@@ -50,6 +50,14 @@ from uvm.vision.metrics import (
     compute_detection_metrics,
     mean_iou,
 )
+from uvm.vision.task_metrics import (
+    CountingMetrics,
+    RegressionMetrics,
+    SegmentationMetrics,
+    compute_counting_metrics,
+    compute_regression_metrics,
+    compute_segmentation_metrics,
+)
 
 __all__ = [
     "APMode",
@@ -66,6 +74,7 @@ __all__ = [
     "ClassificationDatasetAdapterProtocol",
     "ClassificationMetrics",
     "CoordinateSystem",
+    "CountingMetrics",
     "CrowdMetric",
     "DetectionAnnotation",
     "DetectionBatch",
@@ -78,13 +87,18 @@ __all__ = [
     "MatchingPolicy",
     "MeanIoUResult",
     "PixelRangePolicy",
+    "RegressionMetrics",
+    "SegmentationMetrics",
     "VisionBatchProtocol",
     "VisionDatasetAdapterProtocol",
     "VisionImage",
     "VisionImageBatch",
     "VisionInputSpec",
     "compute_classification_metrics",
+    "compute_counting_metrics",
     "compute_detection_metrics",
+    "compute_regression_metrics",
+    "compute_segmentation_metrics",
     "convert_box_format",
     "denormalize_boxes",
     "mean_iou",

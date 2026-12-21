@@ -13,7 +13,7 @@ Tensor Shapes:
     Arbitrary floating-point tensor shape ``(*) -> (*)``.
 
 Public Interfaces:
-    ``relu``, ``leaky_relu``, ``sigmoid``, ``silu``, ``gelu``.
+    ``relu``, ``leaky_relu``, ``sigmoid``, ``silu``, ``gelu``, ``softplus``.
 
 Dependencies:
     ``math``, ``torch``, ``uvm.core.exceptions``.
@@ -76,3 +76,30 @@ def gelu(x: torch.Tensor) -> torch.Tensor:
     """Compute exact GELU: ``0.5 * x * (1 + erf(x / sqrt(2)))``."""
     _validate_floating_tensor(x, "gelu")
     return 0.5 * x * (1.0 + torch.erf(x / math.sqrt(2.0)))
+
+
+def softplus(x: torch.Tensor, beta: float = 1.0, threshold: float = 20.0) -> torch.Tensor:
+    """Compute numerically stable Softplus ``(1 / beta) * log(1 + exp(beta * x))``."""
+    _validate_floating_tensor(x, "softplus")
+    if (
+        isinstance(beta, bool)
+        or not isinstance(beta, (int, float))
+        or not math.isfinite(float(beta))
+        or float(beta) <= 0.0
+    ):
+        raise UVMConfigError(f"beta must be a finite float > 0, got {beta!r}.")
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not math.isfinite(float(threshold))
+        or float(threshold) <= 0.0
+    ):
+        raise UVMConfigError(f"threshold must be a finite float > 0, got {threshold!r}.")
+    b = float(beta)
+    t = float(threshold)
+    work = x.to(dtype=torch.float32) if x.dtype in (torch.float16, torch.bfloat16) else x
+    scaled = work * b
+    safe_scaled = torch.clamp_max(scaled, t)
+    soft = torch.log1p(torch.exp(safe_scaled)) / b
+    out = torch.where(scaled > t, work, soft)
+    return out.to(dtype=x.dtype) if out.dtype != x.dtype else out

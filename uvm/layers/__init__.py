@@ -3,7 +3,15 @@
 from __future__ import annotations
 
 from uvm.layers import init
-from uvm.layers.activations import GELU, LeakyReLU, ReLU, Sigmoid, SiLU, build_activation
+from uvm.layers.activations import (
+    GELU,
+    LeakyReLU,
+    ReLU,
+    Sigmoid,
+    SiLU,
+    Softplus,
+    build_activation,
+)
 from uvm.layers.blocks import ConvBNAct, ResidualBlock, SPPContext
 from uvm.layers.containers import Sequential
 from uvm.layers.conv import Conv2d
@@ -34,6 +42,7 @@ __all__ = [
     "Sequential",
     "SiLU",
     "Sigmoid",
+    "Softplus",
     "UpsampleNearest2d",
     "build_activation",
     "init",
