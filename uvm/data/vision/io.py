@@ -388,11 +388,74 @@ def decode_image_file(
     )
 
 
+def inspect_mask_png_header(path: Path) -> tuple[int, int]:
+    """Read a lossless single-channel PNG mask's ``(H, W)`` without decoding pixel arrays."""
+    Image, _, UnidentifiedImageError = _require_pillow()
+    try:
+        with Image.open(path) as img:
+            if getattr(img, "format", None) != "PNG":
+                raise UVMDataValidationError(
+                    f"Segmentation mask {path.name!r} must be lossless PNG, "
+                    f"got format={getattr(img, 'format', None)!r}."
+                )
+            src_mode = validate_non_empty_str(getattr(img, "mode", ""), "PIL.Image.mode")
+            if src_mode not in {"L", "P"}:
+                raise UVMDataValidationError(
+                    f"Segmentation mask {path.name!r} must be single-channel 'L' or 'P' PNG, "
+                    f"got mode={src_mode!r}."
+                )
+            w_raw, h_raw = int(img.width), int(img.height)
+            if w_raw <= 0 or h_raw <= 0:
+                raise UVMDataValidationError(
+                    f"Segmentation mask {path.name!r} reported invalid non-positive size "
+                    f"{(h_raw, w_raw)}."
+                )
+            return (h_raw, w_raw)
+    except UVMDataValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise UVMDataValidationError(
+            f"Corrupt or unreadable mask header {path.name!r}: {exc}."
+        ) from exc
+
+
+def decode_mask_png_file(path: Path) -> torch.Tensor:
+    """Decode a lossless single-channel PNG mask into a 2D ``(H, W)`` ``int64`` tensor."""
+    Image, _, UnidentifiedImageError = _require_pillow()
+    try:
+        with Image.open(path) as img:
+            if getattr(img, "format", None) != "PNG":
+                raise UVMDataValidationError(
+                    f"Segmentation mask {path.name!r} must be lossless PNG, "
+                    f"got format={getattr(img, 'format', None)!r}."
+                )
+            src_mode = validate_non_empty_str(getattr(img, "mode", ""), "PIL.Image.mode")
+            if src_mode not in {"L", "P"}:
+                raise UVMDataValidationError(
+                    f"Segmentation mask {path.name!r} must be single-channel 'L' or 'P' PNG, "
+                    f"got mode={src_mode!r}."
+                )
+            arr = np.array(img, dtype=np.int64, copy=True)
+    except (UVMConfigError, UVMDataValidationError):
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise UVMDataValidationError(
+            f"Failed decoding segmentation mask {path.name!r}: {exc}."
+        ) from exc
+
+    if arr.ndim != 2 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+        raise UVMDataValidationError(
+            f"Decoded segmentation mask {path.name!r} produced invalid shape {arr.shape}."
+        )
+    return torch.from_numpy(np.ascontiguousarray(arr).copy()).to(dtype=torch.int64)
+
+
 __all__ = [
     "EXIF_ORIENTATION_TAG",
     "AlphaHandling",
     "DecodedImageRecord",
     "decode_image_file",
+    "decode_mask_png_file",
     "inspect_image_header",
     "load_json_mapping",
     "load_jsonl_records",

@@ -22,6 +22,7 @@ import torch
 
 from uvm.core.exceptions import UVMConfigError, UVMDataValidationError
 from uvm.data.vision.io import DecodedImageRecord
+from uvm.vision.adapters import SegmentationMask
 from uvm.vision.annotations import BoundingBoxes, DetectionAnnotation
 from uvm.vision.core import (
     SUPPORTED_FLOAT_DTYPES,
@@ -89,6 +90,63 @@ def transform_boxes_for_exif(
 
     restored = out if orig_dtype == torch.float64 else out.to(orig_dtype)
     return restored, post_size
+
+
+def transform_mask_for_exif(
+    mask_hw: torch.Tensor,
+    *,
+    orientation: int,
+) -> torch.Tensor:
+    """Transform a 2D ``(H, W)`` integer mask for EXIF orientation ``1..8``."""
+    if not isinstance(mask_hw, torch.Tensor) or mask_hw.ndim != 2:
+        raise UVMConfigError("mask_hw must be a 2D (H, W) torch.Tensor.")
+    if (
+        isinstance(orientation, bool)
+        or not isinstance(orientation, int)
+        or not (1 <= orientation <= 8)
+    ):
+        raise UVMDataValidationError(
+            f"EXIF orientation must be an int in 1..8, got {orientation!r}."
+        )
+    if orientation == 1:
+        return mask_hw.clone()
+    if orientation == 2:
+        return mask_hw.flip(1).contiguous()
+    if orientation == 3:
+        return torch.rot90(mask_hw, 2, dims=(0, 1)).contiguous()
+    if orientation == 4:
+        return mask_hw.flip(0).contiguous()
+    if orientation == 5:
+        return mask_hw.t().contiguous()
+    if orientation == 6:
+        return torch.rot90(mask_hw, -1, dims=(0, 1)).contiguous()
+    if orientation == 7:
+        return mask_hw.t().flip(0).flip(1).contiguous()
+    # orientation == 8
+    return torch.rot90(mask_hw, 1, dims=(0, 1)).contiguous()
+
+
+def _resize_mask_hw_nearest(
+    mask_hw: torch.Tensor,
+    *,
+    target_hw: tuple[int, int],
+) -> torch.Tensor:
+    """Resize a 2D ``(H, W)`` integer mask strictly via nearest-neighbor interpolation."""
+    h_t, w_t = target_hw
+    h_s, w_s = int(mask_hw.shape[0]), int(mask_hw.shape[1])
+    if (h_s, w_s) == (h_t, w_t):
+        return mask_hw.clone()
+    y_idx = torch.clamp(
+        ((torch.arange(h_t, dtype=torch.float64) + 0.5) * (h_s / h_t)).floor().long(),
+        0,
+        h_s - 1,
+    )
+    x_idx = torch.clamp(
+        ((torch.arange(w_t, dtype=torch.float64) + 0.5) * (w_s / w_t)).floor().long(),
+        0,
+        w_s - 1,
+    )
+    return mask_hw[y_idx, :][:, x_idx].contiguous()
 
 
 def _resize_hwc_uint8_pillow(
@@ -461,11 +519,68 @@ def apply_sample_pipeline(
     return vision_img, annotation, valid_region
 
 
+def apply_segmentation_mask_pipeline(
+    mask_hw: torch.Tensor,
+    *,
+    decoded: DecodedImageRecord,
+    num_classes: int,
+    ignore_index: int,
+    apply_exif_transpose: bool,
+    exif_annotation_space: EXIFAnnotationSpace,
+    resize_mode: ResizeMode,
+    target_size: tuple[int, int] | None,
+    letterbox_alignment: LetterboxAlignment,
+    valid_region: tuple[int, int, int, int],
+    canvas_size_hw: tuple[int, int],
+) -> SegmentationMask:
+    """Align, nearest-neighbor resize/letterbox, and validate a segmentation mask."""
+    active_size = (
+        decoded.post_size
+        if (apply_exif_transpose and exif_annotation_space == "display_oriented")
+        else decoded.raw_size
+    )
+    if (int(mask_hw.shape[0]), int(mask_hw.shape[1])) != active_size:
+        raise UVMDataValidationError(
+            f"Segmentation mask size {(int(mask_hw.shape[0]), int(mask_hw.shape[1]))} "
+            f"mismatches active image size {active_size}."
+        )
+    # Validate pixel values before spatial ops
+    _ = SegmentationMask(tensor=mask_hw, num_classes=num_classes, ignore_index=ignore_index)
+
+    work = mask_hw
+    if decoded.did_transpose and exif_annotation_space == "raw_pixels":
+        work = transform_mask_for_exif(work, orientation=decoded.exif_orientation)
+        if (int(work.shape[0]), int(work.shape[1])) != decoded.post_size:
+            raise UVMDataValidationError(
+                f"EXIF mask size {(int(work.shape[0]), int(work.shape[1]))} mismatches "
+                f"decoded post_size {decoded.post_size}."
+            )
+
+    if resize_mode == "none":
+        return SegmentationMask(tensor=work, num_classes=num_classes, ignore_index=ignore_index)
+    if resize_mode == "direct":
+        if target_size is None:
+            raise UVMConfigError("target_size is required when resize_mode='direct'.")
+        resized = _resize_mask_hw_nearest(work, target_hw=target_size)
+        return SegmentationMask(tensor=resized, num_classes=num_classes, ignore_index=ignore_index)
+    if resize_mode == "letterbox":
+        vx0, vy0, vx1, vy1 = valid_region
+        h_s, w_s = vy1 - vy0, vx1 - vx0
+        h_c, w_c = canvas_size_hw
+        resized = _resize_mask_hw_nearest(work, target_hw=(h_s, w_s))
+        canvas = torch.full((h_c, w_c), ignore_index, dtype=torch.int64, device=work.device)
+        canvas[vy0:vy1, vx0:vx1] = resized
+        return SegmentationMask(tensor=canvas, num_classes=num_classes, ignore_index=ignore_index)
+    raise UVMConfigError(f"Unsupported resize_mode {resize_mode!r}.")
+
+
 __all__ = [
     "EXIFAnnotationSpace",
     "InterpolationMode",
     "LetterboxAlignment",
     "ResizeMode",
     "apply_sample_pipeline",
+    "apply_segmentation_mask_pipeline",
     "transform_boxes_for_exif",
+    "transform_mask_for_exif",
 ]
