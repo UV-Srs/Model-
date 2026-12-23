@@ -34,7 +34,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar, runtime_checkable
+from typing import Any, Protocol, TypeVar, cast, runtime_checkable
 
 import torch
 
@@ -45,7 +45,14 @@ from uvm.data.transforms import create_sample_generator
 from uvm.data.vision.contracts import BaseVisionDataset
 from uvm.data.vision.splits import VisionDatasetSplitSubset
 from uvm.data.vision.validation import attach_detection_flags_metadata, extract_detection_flags
-from uvm.vision.adapters import AdaptedClassificationSample, AdaptedDetectionSample
+from uvm.vision.adapters import (
+    AdaptedClassificationSample,
+    AdaptedCountingSample,
+    AdaptedDetectionSample,
+    AdaptedRegressionSample,
+    AdaptedSegmentationSample,
+    SegmentationMask,
+)
 from uvm.vision.annotations import (
     BoundingBoxes,
     DetectionAnnotation,
@@ -64,13 +71,15 @@ from uvm.vision.core import (
 )
 from uvm.vision.inputs import VisionImage
 
-VisionSample = VisionImage | AdaptedClassificationSample | AdaptedDetectionSample
-VisionSampleT = TypeVar(
-    "VisionSampleT",
-    VisionImage,
-    AdaptedClassificationSample,
-    AdaptedDetectionSample,
+VisionSample = (
+    VisionImage
+    | AdaptedClassificationSample
+    | AdaptedDetectionSample
+    | AdaptedSegmentationSample
+    | AdaptedRegressionSample
+    | AdaptedCountingSample
 )
+VisionSampleT = TypeVar("VisionSampleT", bound=VisionSample)
 
 
 def _validate_probability(p: Any, name: str = "p") -> float:
@@ -214,17 +223,30 @@ def _resize_chw_tensor(
 
 def _extract_sample_parts(
     sample: VisionSample,
-) -> tuple[VisionImage, AdaptedClassificationSample | None, AdaptedDetectionSample | None]:
+) -> tuple[VisionImage, AdaptedSegmentationSample | None, AdaptedDetectionSample | None]:
     if isinstance(sample, VisionImage):
         sample.validate()
         return sample, None, None
     if isinstance(sample, AdaptedClassificationSample):
-        return sample.image, sample, None
+        return sample.image, None, None
     if isinstance(sample, AdaptedDetectionSample):
         return sample.image, None, sample
+    if isinstance(sample, AdaptedSegmentationSample):
+        return sample.image, sample, None
+    if isinstance(sample, (AdaptedRegressionSample, AdaptedCountingSample)):
+        return sample.image, None, None
     raise UVMConfigError(
-        "Augmentation sample must be VisionImage, AdaptedClassificationSample, or "
-        f"AdaptedDetectionSample, got {type(sample).__name__}."
+        "Augmentation sample must be VisionImage, AdaptedClassificationSample, "
+        "AdaptedDetectionSample, AdaptedSegmentationSample, AdaptedRegressionSample, or "
+        f"AdaptedCountingSample, got {type(sample).__name__}."
+    )
+
+
+def _wrap_mask_hw(mask_hw: torch.Tensor, *, template: SegmentationMask) -> SegmentationMask:
+    return SegmentationMask(
+        tensor=mask_hw.contiguous(),
+        num_classes=template.num_classes,
+        ignore_index=template.ignore_index,
     )
 
 
@@ -233,14 +255,27 @@ def _rebuild_sample(
     *,
     image: VisionImage,
     annotation: DetectionAnnotation | None = None,
+    mask: SegmentationMask | None = None,
 ) -> VisionSampleT:
+    rebuilt: VisionSample
     if isinstance(sample, VisionImage):
-        return image  # type: ignore[return-value]
-    if isinstance(sample, AdaptedClassificationSample):
-        return AdaptedClassificationSample(image=image, label=sample.label)  # type: ignore[return-value]
-    assert isinstance(sample, AdaptedDetectionSample)
-    ann = annotation if annotation is not None else sample.annotation
-    return AdaptedDetectionSample(image=image, annotation=ann)
+        rebuilt = image
+    elif isinstance(sample, AdaptedClassificationSample):
+        rebuilt = AdaptedClassificationSample(image=image, label=sample.label)
+    elif isinstance(sample, AdaptedSegmentationSample):
+        new_mask = mask if mask is not None else sample.mask
+        rebuilt = AdaptedSegmentationSample(image=image, mask=new_mask)
+    elif isinstance(sample, AdaptedRegressionSample):
+        rebuilt = AdaptedRegressionSample(
+            image=image, targets=sample.targets, valid_mask=sample.valid_mask
+        )
+    elif isinstance(sample, AdaptedCountingSample):
+        rebuilt = AdaptedCountingSample(image=image, count=sample.count)
+    else:
+        assert isinstance(sample, AdaptedDetectionSample)
+        ann = annotation if annotation is not None else sample.annotation
+        rebuilt = AdaptedDetectionSample(image=image, annotation=ann)
+    return cast(VisionSampleT, rebuilt)
 
 
 def _ann_to_xyxy_abs(ann: DetectionAnnotation) -> torch.Tensor:
@@ -331,13 +366,18 @@ class RandomHorizontalFlip:
     def apply(self, sample: VisionSampleT, generator: torch.Generator) -> VisionSampleT:
         if not isinstance(generator, torch.Generator):
             raise UVMConfigError("generator must be torch.Generator.")
-        img, _, det = _extract_sample_parts(sample)
+        img, seg, det = _extract_sample_parts(sample)
         if not _bernoulli(generator, self.p):
             return sample
         chw, layout = _to_chw_tensor(img)
         _, h_val, w_val = chw.shape
         flipped = torch.flip(chw, dims=(-1,)).contiguous()
         new_img = _wrap_chw_tensor(flipped, template=img, target_layout=layout)
+        if seg is not None:
+            new_mask = _wrap_mask_hw(
+                torch.flip(seg.mask.tensor, dims=(-1,)), template=seg.mask
+            )
+            return _rebuild_sample(sample, image=new_img, mask=new_mask)
         if det is None:
             return _rebuild_sample(sample, image=new_img)
         xyxy = _ann_to_xyxy_abs(det.annotation)
@@ -362,13 +402,18 @@ class RandomVerticalFlip:
     def apply(self, sample: VisionSampleT, generator: torch.Generator) -> VisionSampleT:
         if not isinstance(generator, torch.Generator):
             raise UVMConfigError("generator must be torch.Generator.")
-        img, _, det = _extract_sample_parts(sample)
+        img, seg, det = _extract_sample_parts(sample)
         if not _bernoulli(generator, self.p):
             return sample
         chw, layout = _to_chw_tensor(img)
         _, h_val, w_val = chw.shape
         flipped = torch.flip(chw, dims=(-2,)).contiguous()
         new_img = _wrap_chw_tensor(flipped, template=img, target_layout=layout)
+        if seg is not None:
+            new_mask = _wrap_mask_hw(
+                torch.flip(seg.mask.tensor, dims=(-2,)), template=seg.mask
+            )
+            return _rebuild_sample(sample, image=new_img, mask=new_mask)
         if det is None:
             return _rebuild_sample(sample, image=new_img)
         xyxy = _ann_to_xyxy_abs(det.annotation)
@@ -408,7 +453,7 @@ class RandomRotate90:
     def apply(self, sample: VisionSampleT, generator: torch.Generator) -> VisionSampleT:
         if not isinstance(generator, torch.Generator):
             raise UVMConfigError("generator must be torch.Generator.")
-        img, _, det = _extract_sample_parts(sample)
+        img, seg, det = _extract_sample_parts(sample)
         if not _bernoulli(generator, self.p):
             return sample
         choice_idx = int(
@@ -422,6 +467,11 @@ class RandomRotate90:
         rotated = torch.rot90(chw, k=k, dims=(-2, -1)).contiguous()
         h_new, w_new = int(rotated.shape[1]), int(rotated.shape[2])
         new_img = _wrap_chw_tensor(rotated, template=img, target_layout=layout)
+        if seg is not None:
+            new_mask = _wrap_mask_hw(
+                torch.rot90(seg.mask.tensor, k=k, dims=(-2, -1)), template=seg.mask
+            )
+            return _rebuild_sample(sample, image=new_img, mask=new_mask)
         if det is None:
             return _rebuild_sample(sample, image=new_img)
 
@@ -458,12 +508,18 @@ class Resize:
     def apply(self, sample: VisionSampleT, generator: torch.Generator) -> VisionSampleT:
         if not isinstance(generator, torch.Generator):
             raise UVMConfigError("generator must be torch.Generator.")
-        img, _, det = _extract_sample_parts(sample)
+        img, seg, det = _extract_sample_parts(sample)
         chw, layout = _to_chw_tensor(img)
         _, h_src, w_src = chw.shape
         h_dst, w_dst = self.target_size
         resized = _resize_chw_tensor(chw, target_hw=(h_dst, w_dst), mode=self.interpolation)
         new_img = _wrap_chw_tensor(resized, template=img, target_layout=layout)
+        if seg is not None:
+            resized_mask = _resize_chw_tensor(
+                seg.mask.tensor.unsqueeze(0), target_hw=(h_dst, w_dst), mode="nearest"
+            ).squeeze(0)
+            new_mask = _wrap_mask_hw(resized_mask, template=seg.mask)
+            return _rebuild_sample(sample, image=new_img, mask=new_mask)
         if det is None:
             return _rebuild_sample(sample, image=new_img)
         xyxy = _ann_to_xyxy_abs(det.annotation)
@@ -548,7 +604,7 @@ class RandomResizedCrop:
     def apply(self, sample: VisionSampleT, generator: torch.Generator) -> VisionSampleT:
         if not isinstance(generator, torch.Generator):
             raise UVMConfigError("generator must be torch.Generator.")
-        img, _, det = _extract_sample_parts(sample)
+        img, seg, det = _extract_sample_parts(sample)
         chw, layout = _to_chw_tensor(img)
         _, h_src, w_src = chw.shape
         top, left, ch, cw = self._sample_crop_params(h_src, w_src, generator)
@@ -556,6 +612,13 @@ class RandomResizedCrop:
         h_dst, w_dst = self.target_size
         resized = _resize_chw_tensor(cropped, target_hw=(h_dst, w_dst), mode=self.interpolation)
         new_img = _wrap_chw_tensor(resized, template=img, target_layout=layout)
+        if seg is not None:
+            cropped_mask = seg.mask.tensor[top : top + ch, left : left + cw].unsqueeze(0)
+            resized_mask = _resize_chw_tensor(
+                cropped_mask, target_hw=(h_dst, w_dst), mode="nearest"
+            ).squeeze(0)
+            new_mask = _wrap_mask_hw(resized_mask, template=seg.mask)
+            return _rebuild_sample(sample, image=new_img, mask=new_mask)
         if det is None:
             return _rebuild_sample(sample, image=new_img)
 

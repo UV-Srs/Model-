@@ -32,7 +32,9 @@ from uvm.core.specs import DatasetReference
 from uvm.data.vision.io import (
     AlphaHandling,
     decode_image_file,
+    decode_mask_png_file,
     inspect_image_header,
+    inspect_mask_png_header,
     sha256_file,
 )
 from uvm.data.vision.transforms import (
@@ -41,6 +43,7 @@ from uvm.data.vision.transforms import (
     LetterboxAlignment,
     ResizeMode,
     apply_sample_pipeline,
+    apply_segmentation_mask_pipeline,
 )
 from uvm.data.vision.validation import (
     VALID_VALIDATION_LEVELS,
@@ -50,9 +53,16 @@ from uvm.data.vision.validation import (
 )
 from uvm.vision.adapters import (
     AdaptedClassificationSample,
+    AdaptedCountingSample,
     AdaptedDetectionSample,
+    AdaptedRegressionSample,
+    AdaptedSegmentationSample,
+    SegmentationMask,
     validate_classification_adapter_sample,
+    validate_counting_adapter_sample,
     validate_detection_adapter_sample,
+    validate_regression_adapter_sample,
+    validate_segmentation_adapter_sample,
 )
 from uvm.vision.core import (
     DTYPE_BY_NAME,
@@ -66,7 +76,13 @@ from uvm.vision.core import (
 )
 
 DatasetHashMode = Literal["metadata", "sha256"]
-VisionTaskKind = Literal["classification", "detection"]
+VisionTaskKind = Literal[
+    "classification",
+    "detection",
+    "semantic_segmentation",
+    "regression",
+    "counting",
+]
 
 
 def _validate_pad_value_for_spec(pad_value: Any, input_spec: VisionInputSpec) -> float:
@@ -343,6 +359,10 @@ class DatasetIndexEntry:
     labels: tuple[int, ...] | None = None
     is_difficult: tuple[bool, ...] | None = None
     is_crowd: tuple[bool, ...] | None = None
+    rel_mask_path: str | None = None
+    regression_targets: tuple[float, ...] | None = None
+    regression_valid_mask: tuple[bool, ...] | None = None
+    count: float | None = None
     metadata_items: tuple[tuple[str, Any], ...] = ()
 
     @property
@@ -361,6 +381,12 @@ class _WorkerPayload:
     valid_region: tuple[int, int, int, int]
     label: int | None = None
     annotation_dict: dict[str, Any] | None = None
+    mask_tensor: torch.Tensor | None = None
+    mask_num_classes: int | None = None
+    mask_ignore_index: int = 255
+    regression_targets: torch.Tensor | None = None
+    regression_valid_mask: torch.Tensor | None = None
+    count: float | None = None
 
 
 class BaseVisionDataset:
@@ -379,7 +405,11 @@ class BaseVisionDataset:
             )
         self._adapter_name: str = ""
         self._task_type: VisionTaskKind = "classification"
-        self._vocab_dict: dict[str, Any] = {}
+        self._vocab_dict: dict[str, Any] | None = None
+        self._ignore_index: int = 255
+        self._target_names: tuple[str, ...] = ()
+        self._units: dict[str, str] = {}
+        self._count_unit: str = "objects"
         self._entries: tuple[DatasetIndexEntry, ...] = ()
         self._content_hash: str = ""
         self._config_hash: str = ""
@@ -390,24 +420,37 @@ class BaseVisionDataset:
         *,
         adapter_name: str,
         task_type: VisionTaskKind,
-        vocabulary: ClassVocabulary,
+        vocabulary: ClassVocabulary | None,
         entries: tuple[DatasetIndexEntry, ...],
         manifest_digests: Mapping[str, str],
         format_config_payload: Mapping[str, Any],
         box_tolerance: float = 0.0,
+        ignore_index: int = 255,
+        target_names: tuple[str, ...] = (),
+        units: Mapping[str, str] | None = None,
+        count_unit: str = "objects",
     ) -> None:
         if not entries:
             raise UVMDataValidationError(
                 f"Dataset {self._config.dataset_name!r} split={self._config.split!r} is empty."
             )
-        if not isinstance(vocabulary, ClassVocabulary):
+        if vocabulary is not None and not isinstance(vocabulary, ClassVocabulary):
             raise UVMConfigError(
-                f"vocabulary must be ClassVocabulary, got {type(vocabulary).__name__}."
+                f"vocabulary must be ClassVocabulary or None, got {type(vocabulary).__name__}."
             )
+        if (
+            task_type in {"classification", "detection", "semantic_segmentation"}
+            and vocabulary is None
+        ):
+            raise UVMConfigError(f"vocabulary is required for task_type={task_type!r}.")
         self._adapter_name = validate_non_empty_str(adapter_name, "adapter_name")
         self._task_type = task_type
         # Store serialized vocabulary dict so instance stays pickle-safe in Python 3.11.
-        self._vocab_dict = vocabulary.to_dict()
+        self._vocab_dict = vocabulary.to_dict() if vocabulary is not None else None
+        self._ignore_index = ignore_index
+        self._target_names = tuple(target_names)
+        self._units = dict(units) if units is not None else {}
+        self._count_unit = count_unit
         self._entries = entries
         self._box_tolerance = float(box_tolerance)
         self._manifest_digests = dict(manifest_digests)
@@ -431,14 +474,37 @@ class BaseVisionDataset:
     def _compute_content_hash(self) -> str:
         hash_mode = self._config.hash_mode
         image_records: list[dict[str, Any]] = []
+        img_sha_cache: dict[str, str] = {}
+        mask_meta_cache: dict[str, tuple[int, str | None]] = {}
         for entry in sorted(self._entries, key=lambda item: item.rel_image_path):
             rec: dict[str, Any] = {
                 "path": entry.rel_image_path,
                 "size_bytes": entry.file_size_bytes,
             }
             if hash_mode == "sha256":
-                full_img_path = self._root_resolved.joinpath(*entry.rel_image_path.split("/"))
-                rec["sha256"] = sha256_file(full_img_path)
+                if entry.rel_image_path not in img_sha_cache:
+                    full_img_path = self._root_resolved.joinpath(
+                        *entry.rel_image_path.split("/")
+                    )
+                    img_sha_cache[entry.rel_image_path] = sha256_file(full_img_path)
+                rec["sha256"] = img_sha_cache[entry.rel_image_path]
+            if entry.rel_mask_path is not None:
+                if entry.rel_mask_path not in mask_meta_cache:
+                    full_mask_path = self._root_resolved.joinpath(
+                        *entry.rel_mask_path.split("/")
+                    )
+                    if not full_mask_path.is_file():
+                        raise UVMDataValidationError(
+                            f"Segmentation mask file not found: {entry.rel_mask_path!r}."
+                        )
+                    mask_size = int(full_mask_path.stat().st_size)
+                    mask_sha = sha256_file(full_mask_path) if hash_mode == "sha256" else None
+                    mask_meta_cache[entry.rel_mask_path] = (mask_size, mask_sha)
+                m_size, m_sha = mask_meta_cache[entry.rel_mask_path]
+                rec["mask_path"] = entry.rel_mask_path
+                rec["mask_size_bytes"] = m_size
+                if m_sha is not None:
+                    rec["mask_sha256"] = m_sha
             image_records.append(rec)
         payload = {
             "adapter_name": self._adapter_name,
@@ -459,6 +525,10 @@ class BaseVisionDataset:
             "adapter_name": self._adapter_name,
             "task_type": self._task_type,
             "vocab_dict": self._vocab_dict,
+            "ignore_index": self._ignore_index,
+            "target_names": self._target_names,
+            "units": self._units,
+            "count_unit": self._count_unit,
             "entries": self._entries,
             "box_tolerance": self._box_tolerance,
             "manifest_digests": self._manifest_digests,
@@ -473,6 +543,10 @@ class BaseVisionDataset:
         self._adapter_name = state["adapter_name"]
         self._task_type = state["task_type"]
         self._vocab_dict = state["vocab_dict"]
+        self._ignore_index = state.get("ignore_index", 255)
+        self._target_names = state.get("target_names", ())
+        self._units = state.get("units", {})
+        self._count_unit = state.get("count_unit", "objects")
         self._entries = state["entries"]
         self._box_tolerance = state["box_tolerance"]
         self._manifest_digests = state["manifest_digests"]
@@ -503,7 +577,12 @@ class BaseVisionDataset:
 
     @property
     def vocabulary(self) -> ClassVocabulary:
+        assert self._vocab_dict is not None
         return ClassVocabulary.from_dict(self._vocab_dict)
+
+    @property
+    def optional_vocabulary(self) -> ClassVocabulary | None:
+        return ClassVocabulary.from_dict(self._vocab_dict) if self._vocab_dict is not None else None
 
     @property
     def content_hash(self) -> str:
@@ -538,7 +617,11 @@ class BaseVisionDataset:
                 "task_type": self._task_type,
                 "hash_mode": self._config.hash_mode,
                 "config_hash": self._config_hash,
-                "vocabulary_hash": str(self._vocab_dict["vocabulary_hash"]),
+                "vocabulary_hash": (
+                    str(self._vocab_dict["vocabulary_hash"])
+                    if self._vocab_dict is not None
+                    else None
+                ),
             },
         )
 
@@ -706,13 +789,31 @@ class BaseVisionDataset:
                         f"Header size mismatch for {entry.rel_image_path!r}: "
                         f"recorded {entry.recorded_size} vs image {expected}."
                     )
+                if self._task_type == "semantic_segmentation":
+                    if entry.rel_mask_path is None:
+                        raise UVMDataValidationError(
+                            f"Segmentation entry {entry.sample_index} has missing mask path."
+                        )
+                    mask_path = self._root_resolved.joinpath(*entry.rel_mask_path.split("/"))
+                    mask_hw = inspect_mask_png_header(mask_path)
+                    if mask_hw != expected:
+                        raise UVMDataValidationError(
+                            f"Segmentation mask header size {mask_hw} mismatches active "
+                            f"image size {expected} for {entry.rel_mask_path!r}."
+                        )
                 verified_images += 1
         elif level == "decode":
             for idx in range(len(self._entries)):
                 if self._task_type == "classification":
                     self._load_classification_sample_with_region(idx)
-                else:
+                elif self._task_type == "detection":
                     self._load_detection_sample_with_region(idx)
+                elif self._task_type == "semantic_segmentation":
+                    self._load_segmentation_sample_with_region(idx)
+                elif self._task_type == "regression":
+                    self._load_regression_sample_with_region(idx)
+                else:
+                    self._load_counting_sample_with_region(idx)
                 verified_images += 1
 
         return DatasetValidationReport(
@@ -725,6 +826,169 @@ class BaseVisionDataset:
             content_hash=self._content_hash,
             config_hash=self._config_hash,
         )
+
+
+    def _load_segmentation_sample_with_region(
+        self, index: int
+    ) -> tuple[AdaptedSegmentationSample, tuple[int, int, int, int]]:
+        norm_idx = self._normalize_index(index)
+        entry = self._entries[norm_idx]
+        if entry.rel_mask_path is None:
+            raise UVMDataValidationError(
+                f"Entry {norm_idx} in segmentation dataset has missing mask path."
+            )
+        decoded = self._load_decoded(entry)
+        mask_path = self._root_resolved.joinpath(*entry.rel_mask_path.split("/"))
+        raw_mask = decode_mask_png_file(mask_path)
+        preproc = self._config.preprocessing
+        vocab = self.vocabulary
+        sample_meta: dict[str, Any] = dict(entry.metadata_items)
+        if entry.image_id is not None:
+            sample_meta["image_id"] = entry.image_id
+        sample_meta["sample_index"] = norm_idx
+        sample_meta["exif_orientation"] = decoded.exif_orientation
+        vision_img, _, valid_region = apply_sample_pipeline(
+            decoded,
+            input_spec=preproc.input_spec,
+            apply_exif_transpose=preproc.apply_exif_transpose,
+            exif_annotation_space=preproc.exif_annotation_space,
+            resize_mode=preproc.resize_mode,
+            target_size=preproc.target_size,
+            letterbox_alignment=preproc.letterbox_alignment,
+            interpolation=preproc.interpolation,
+            pad_value=preproc.pad_value,
+            float_dtype=preproc.float_dtype,
+            sample_metadata=sample_meta,
+            recorded_size=entry.recorded_size,
+        )
+        seg_mask = apply_segmentation_mask_pipeline(
+            raw_mask,
+            decoded=decoded,
+            num_classes=vocab.num_classes,
+            ignore_index=self._ignore_index,
+            apply_exif_transpose=preproc.apply_exif_transpose,
+            exif_annotation_space=preproc.exif_annotation_space,
+            resize_mode=preproc.resize_mode,
+            target_size=preproc.target_size,
+            letterbox_alignment=preproc.letterbox_alignment,
+            valid_region=valid_region,
+            canvas_size_hw=vision_img.spatial_size,
+        )
+        final_meta = dict(vision_img.metadata)
+        final_meta["valid_region"] = list(valid_region)
+        from uvm.vision.inputs import VisionImage
+
+        vision_img = VisionImage(
+            tensor=vision_img.tensor,
+            channel_semantics=vision_img.channel_semantics,
+            range_policy=vision_img.range_policy,
+            layout=vision_img.layout,
+            normalization=vision_img.normalization,
+            metadata=final_meta,
+        )
+        sample = AdaptedSegmentationSample(image=vision_img, mask=seg_mask)
+        validate_segmentation_adapter_sample(sample, input_spec=self.input_spec, vocabulary=vocab)
+        return sample, valid_region
+
+    def _load_regression_sample_with_region(
+        self, index: int
+    ) -> tuple[AdaptedRegressionSample, tuple[int, int, int, int]]:
+        norm_idx = self._normalize_index(index)
+        entry = self._entries[norm_idx]
+        if entry.regression_targets is None:
+            raise UVMDataValidationError(
+                f"Entry {norm_idx} in regression dataset has missing targets."
+            )
+        decoded = self._load_decoded(entry)
+        preproc = self._config.preprocessing
+        sample_meta: dict[str, Any] = dict(entry.metadata_items)
+        if entry.image_id is not None:
+            sample_meta["image_id"] = entry.image_id
+        sample_meta["sample_index"] = norm_idx
+        sample_meta["exif_orientation"] = decoded.exif_orientation
+        vision_img, _, valid_region = apply_sample_pipeline(
+            decoded,
+            input_spec=preproc.input_spec,
+            apply_exif_transpose=preproc.apply_exif_transpose,
+            exif_annotation_space=preproc.exif_annotation_space,
+            resize_mode=preproc.resize_mode,
+            target_size=preproc.target_size,
+            letterbox_alignment=preproc.letterbox_alignment,
+            interpolation=preproc.interpolation,
+            pad_value=preproc.pad_value,
+            float_dtype=preproc.float_dtype,
+            sample_metadata=sample_meta,
+            recorded_size=entry.recorded_size,
+        )
+        final_meta = dict(vision_img.metadata)
+        final_meta["valid_region"] = list(valid_region)
+        from uvm.vision.inputs import VisionImage
+
+        vision_img = VisionImage(
+            tensor=vision_img.tensor,
+            channel_semantics=vision_img.channel_semantics,
+            range_policy=vision_img.range_policy,
+            layout=vision_img.layout,
+            normalization=vision_img.normalization,
+            metadata=final_meta,
+        )
+        t_tensor = torch.tensor(entry.regression_targets, dtype=torch.float32)
+        m_tensor = (
+            torch.tensor(entry.regression_valid_mask, dtype=torch.bool)
+            if entry.regression_valid_mask is not None
+            else None
+        )
+        sample = AdaptedRegressionSample(image=vision_img, targets=t_tensor, valid_mask=m_tensor)
+        validate_regression_adapter_sample(
+            sample, input_spec=self.input_spec, expected_target_dim=len(entry.regression_targets)
+        )
+        return sample, valid_region
+
+    def _load_counting_sample_with_region(
+        self, index: int
+    ) -> tuple[AdaptedCountingSample, tuple[int, int, int, int]]:
+        norm_idx = self._normalize_index(index)
+        entry = self._entries[norm_idx]
+        if entry.count is None:
+            raise UVMDataValidationError(
+                f"Entry {norm_idx} in counting dataset has missing count."
+            )
+        decoded = self._load_decoded(entry)
+        preproc = self._config.preprocessing
+        sample_meta: dict[str, Any] = dict(entry.metadata_items)
+        if entry.image_id is not None:
+            sample_meta["image_id"] = entry.image_id
+        sample_meta["sample_index"] = norm_idx
+        sample_meta["exif_orientation"] = decoded.exif_orientation
+        vision_img, _, valid_region = apply_sample_pipeline(
+            decoded,
+            input_spec=preproc.input_spec,
+            apply_exif_transpose=preproc.apply_exif_transpose,
+            exif_annotation_space=preproc.exif_annotation_space,
+            resize_mode=preproc.resize_mode,
+            target_size=preproc.target_size,
+            letterbox_alignment=preproc.letterbox_alignment,
+            interpolation=preproc.interpolation,
+            pad_value=preproc.pad_value,
+            float_dtype=preproc.float_dtype,
+            sample_metadata=sample_meta,
+            recorded_size=entry.recorded_size,
+        )
+        final_meta = dict(vision_img.metadata)
+        final_meta["valid_region"] = list(valid_region)
+        from uvm.vision.inputs import VisionImage
+
+        vision_img = VisionImage(
+            tensor=vision_img.tensor,
+            channel_semantics=vision_img.channel_semantics,
+            range_policy=vision_img.range_policy,
+            layout=vision_img.layout,
+            normalization=vision_img.normalization,
+            metadata=final_meta,
+        )
+        sample = AdaptedCountingSample(image=vision_img, count=entry.count)
+        validate_counting_adapter_sample(sample, input_spec=self.input_spec)
+        return sample, valid_region
 
 
 class BaseClassificationVisionDataset(BaseVisionDataset):
@@ -746,6 +1010,63 @@ class BaseDetectionVisionDataset(BaseVisionDataset):
         return sample
 
     def __getitem__(self, index: int) -> AdaptedDetectionSample:
+        return self.get_sample(index)
+
+
+class BaseSegmentationVisionDataset(BaseVisionDataset):
+    """Concrete base class implementing ``SegmentationDatasetAdapterProtocol``."""
+
+    @property
+    def ignore_index(self) -> int:
+        return self._ignore_index
+
+    def get_sample(self, index: int) -> AdaptedSegmentationSample:
+        sample, _ = self._load_segmentation_sample_with_region(index)
+        return sample
+
+    def __getitem__(self, index: int) -> AdaptedSegmentationSample:
+        return self.get_sample(index)
+
+
+class BaseRegressionVisionDataset(BaseVisionDataset):
+    """Concrete base class implementing ``RegressionDatasetAdapterProtocol``."""
+
+    @property
+    def vocabulary(self) -> ClassVocabulary | None:  # type: ignore[override]
+        return self.optional_vocabulary
+
+    @property
+    def target_names(self) -> tuple[str, ...]:
+        return self._target_names
+
+    @property
+    def units(self) -> Mapping[str, str]:
+        return dict(self._units)
+
+    def get_sample(self, index: int) -> AdaptedRegressionSample:
+        sample, _ = self._load_regression_sample_with_region(index)
+        return sample
+
+    def __getitem__(self, index: int) -> AdaptedRegressionSample:
+        return self.get_sample(index)
+
+
+class BaseCountingVisionDataset(BaseVisionDataset):
+    """Concrete base class implementing ``CountingDatasetAdapterProtocol``."""
+
+    @property
+    def vocabulary(self) -> ClassVocabulary | None:  # type: ignore[override]
+        return self.optional_vocabulary
+
+    @property
+    def unit(self) -> str:
+        return self._count_unit
+
+    def get_sample(self, index: int) -> AdaptedCountingSample:
+        sample, _ = self._load_counting_sample_with_region(index)
+        return sample
+
+    def __getitem__(self, index: int) -> AdaptedCountingSample:
         return self.get_sample(index)
 
 
@@ -794,6 +1115,39 @@ class WorkerVisionDataset:
                 valid_region=valid_region,
                 annotation_dict=sample_d.annotation.to_dict(),
             )
+        if isinstance(self._dataset, BaseSegmentationVisionDataset):
+            sample_s, valid_region = self._dataset._load_segmentation_sample_with_region(index)
+            return _WorkerPayload(
+                tensor=sample_s.image.tensor,
+                spec_dict=self._dataset.input_spec.to_dict(),
+                sample_metadata=unfreeze_to_json(sample_s.image.metadata, "sample_metadata"),
+                task_type="semantic_segmentation",
+                valid_region=valid_region,
+                mask_tensor=sample_s.mask.tensor,
+                mask_num_classes=sample_s.mask.num_classes,
+                mask_ignore_index=sample_s.mask.ignore_index,
+            )
+        if isinstance(self._dataset, BaseRegressionVisionDataset):
+            sample_r, valid_region = self._dataset._load_regression_sample_with_region(index)
+            return _WorkerPayload(
+                tensor=sample_r.image.tensor,
+                spec_dict=self._dataset.input_spec.to_dict(),
+                sample_metadata=unfreeze_to_json(sample_r.image.metadata, "sample_metadata"),
+                task_type="regression",
+                valid_region=valid_region,
+                regression_targets=sample_r.targets,
+                regression_valid_mask=sample_r.valid_mask,
+            )
+        if isinstance(self._dataset, BaseCountingVisionDataset):
+            sample_c, valid_region = self._dataset._load_counting_sample_with_region(index)
+            return _WorkerPayload(
+                tensor=sample_c.image.tensor,
+                spec_dict=self._dataset.input_spec.to_dict(),
+                sample_metadata=unfreeze_to_json(sample_c.image.metadata, "sample_metadata"),
+                task_type="counting",
+                valid_region=valid_region,
+                count=sample_c.count,
+            )
         raise UVMConfigError(f"Unsupported dataset type {type(self._dataset).__name__}.")
 
 
@@ -804,7 +1158,13 @@ def as_worker_dataset(dataset: BaseVisionDataset) -> WorkerVisionDataset:
 
 def reconstruct_worker_sample(
     payload: Any,
-) -> AdaptedClassificationSample | AdaptedDetectionSample:
+) -> (
+    AdaptedClassificationSample
+    | AdaptedDetectionSample
+    | AdaptedSegmentationSample
+    | AdaptedRegressionSample
+    | AdaptedCountingSample
+):
     """Reconstruct validated ``Adapted*Sample`` from a ``WorkerVisionDataset`` item."""
     if not isinstance(payload, _WorkerPayload):
         raise UVMConfigError(
@@ -830,16 +1190,37 @@ def reconstruct_worker_sample(
     if payload.task_type == "classification":
         assert payload.label is not None
         return AdaptedClassificationSample(image=img, label=payload.label)
-    assert payload.annotation_dict is not None
-    from uvm.vision.annotations import DetectionAnnotation
+    if payload.task_type == "detection":
+        assert payload.annotation_dict is not None
+        from uvm.vision.annotations import DetectionAnnotation
 
-    ann = DetectionAnnotation.from_dict(payload.annotation_dict, device=img.device)
-    return AdaptedDetectionSample(image=img, annotation=ann)
+        ann = DetectionAnnotation.from_dict(payload.annotation_dict, device=img.device)
+        return AdaptedDetectionSample(image=img, annotation=ann)
+    if payload.task_type == "semantic_segmentation":
+        assert payload.mask_tensor is not None and payload.mask_num_classes is not None
+        mask = SegmentationMask(
+            tensor=payload.mask_tensor,
+            num_classes=payload.mask_num_classes,
+            ignore_index=payload.mask_ignore_index,
+        )
+        return AdaptedSegmentationSample(image=img, mask=mask)
+    if payload.task_type == "regression":
+        assert payload.regression_targets is not None
+        return AdaptedRegressionSample(
+            image=img,
+            targets=payload.regression_targets,
+            valid_mask=payload.regression_valid_mask,
+        )
+    assert payload.count is not None
+    return AdaptedCountingSample(image=img, count=payload.count)
 
 
 __all__ = [
     "BaseClassificationVisionDataset",
+    "BaseCountingVisionDataset",
     "BaseDetectionVisionDataset",
+    "BaseRegressionVisionDataset",
+    "BaseSegmentationVisionDataset",
     "BaseVisionDataset",
     "DatasetHashMode",
     "DatasetIndexEntry",

@@ -83,6 +83,8 @@ def compute_vision_order_independent_content_hash(dataset: BaseVisionDataset) ->
     entry_ids = resolve_vision_entry_ids(dataset)
     hash_mode = dataset.config.hash_mode
     records: list[dict[str, Any]] = []
+    img_sha_cache: dict[str, str] = {}
+    mask_meta_cache: dict[str, tuple[int, str | None]] = {}
     for eid, entry in sorted(zip(entry_ids, dataset._entries, strict=True), key=lambda p: p[0]):
         rec: dict[str, Any] = {
             "entry_id": eid,
@@ -101,8 +103,34 @@ def compute_vision_order_independent_content_hash(dataset: BaseVisionDataset) ->
             "metadata_items": [[k, v] for k, v in sorted(entry.metadata_items)],
         }
         if hash_mode == "sha256":
-            full_img_path = dataset._root_resolved.joinpath(*entry.rel_image_path.split("/"))
-            rec["sha256"] = sha256_file(full_img_path)
+            if entry.rel_image_path not in img_sha_cache:
+                full_img_path = dataset._root_resolved.joinpath(*entry.rel_image_path.split("/"))
+                img_sha_cache[entry.rel_image_path] = sha256_file(full_img_path)
+            rec["sha256"] = img_sha_cache[entry.rel_image_path]
+        if entry.rel_mask_path is not None:
+            if entry.rel_mask_path not in mask_meta_cache:
+                full_mask_path = dataset._root_resolved.joinpath(*entry.rel_mask_path.split("/"))
+                if not full_mask_path.is_file():
+                    raise UVMDataValidationError(
+                        f"Segmentation mask file not found: {entry.rel_mask_path!r}."
+                    )
+                mask_size = int(full_mask_path.stat().st_size)
+                mask_sha = sha256_file(full_mask_path) if hash_mode == "sha256" else None
+                mask_meta_cache[entry.rel_mask_path] = (mask_size, mask_sha)
+            m_size, m_sha = mask_meta_cache[entry.rel_mask_path]
+            rec["mask_path"] = entry.rel_mask_path
+            rec["mask_size_bytes"] = m_size
+            if m_sha is not None:
+                rec["mask_sha256"] = m_sha
+        if entry.regression_targets is not None:
+            rec["regression_targets"] = list(entry.regression_targets)
+            rec["regression_valid_mask"] = (
+                list(entry.regression_valid_mask)
+                if entry.regression_valid_mask is not None
+                else None
+            )
+        if entry.count is not None:
+            rec["count"] = entry.count
         records.append(rec)
 
     payload = {
@@ -112,7 +140,11 @@ def compute_vision_order_independent_content_hash(dataset: BaseVisionDataset) ->
         "split": dataset.split,
         "version": dataset.config.version,
         "hash_mode": hash_mode,
-        "vocabulary_hash": str(dataset._vocab_dict["vocabulary_hash"]),
+        "vocabulary_hash": (
+            str(dataset._vocab_dict["vocabulary_hash"])
+            if dataset._vocab_dict is not None
+            else None
+        ),
         "records": records,
     }
     return canonical_json_sha256(payload, label="VisionOrderIndependentContentHash")

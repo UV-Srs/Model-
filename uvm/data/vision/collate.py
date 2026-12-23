@@ -38,7 +38,13 @@ from uvm.data.vision.validation import (
     extract_detection_flags,
     validate_detection_flag_mutual_exclusion,
 )
-from uvm.vision.adapters import AdaptedClassificationSample, AdaptedDetectionSample
+from uvm.vision.adapters import (
+    AdaptedClassificationSample,
+    AdaptedCountingSample,
+    AdaptedDetectionSample,
+    AdaptedRegressionSample,
+    AdaptedSegmentationSample,
+)
 from uvm.vision.annotations import BoundingBoxes, DetectionAnnotation, DetectionBatch
 from uvm.vision.core import (
     UNNORMALIZED_FLOAT_BOUNDS,
@@ -948,13 +954,717 @@ def make_detection_collate_fn(
     return _DetectionCollateFn(resolved)
 
 
+@dataclass(frozen=True)
+class CollatedSegmentationBatch:
+    """Collated semantic segmentation batch with ``ignore_index`` padding."""
+
+    images: VisionImageBatch
+    masks: torch.Tensor
+    num_classes: int
+    ignore_index: int
+    original_sizes: tuple[tuple[int, int], ...]
+    valid_regions: tuple[tuple[int, int, int, int], ...]
+    valid_pixel_mask: torch.Tensor
+    image_ids: tuple[str | int | None, ...]
+    collation_config: VisionCollationConfig
+
+    def _validate_state(self) -> None:
+        if not isinstance(self.images, VisionImageBatch):
+            raise UVMConfigError(
+                f"images must be VisionImageBatch, got {type(self.images).__name__}."
+            )
+        self.images.validate()
+        if not isinstance(self.collation_config, VisionCollationConfig):
+            raise UVMConfigError("collation_config must be VisionCollationConfig.")
+        b = self.images.batch_size
+        h, w = self.images.spatial_size
+        if type(self.num_classes) is not int or self.num_classes < 1:
+            raise UVMConfigError(f"num_classes must be >= 1 int, got {self.num_classes!r}.")
+        if type(self.ignore_index) is not int or self.ignore_index < 0:
+            raise UVMConfigError(
+                f"ignore_index must be a non-negative int, got {self.ignore_index!r}."
+            )
+        if 0 <= self.ignore_index < self.num_classes:
+            raise UVMConfigError(
+                f"ignore_index={self.ignore_index} cannot overlap [0, {self.num_classes})."
+            )
+        if (
+            not isinstance(self.masks, torch.Tensor)
+            or self.masks.dtype != torch.int64
+            or self.masks.shape != (b, h, w)
+        ):
+            raise UVMShapeError(
+                f"CollatedSegmentationBatch.masks must be int64 tensor of shape ({b}, {h}, {w})."
+            )
+        if not devices_match(self.masks.device, self.images.device):
+            ensure_same_device(self.images.tensor, self.masks)
+        with torch.no_grad():
+            valid_entries = ((self.masks >= 0) & (self.masks < self.num_classes)) | (
+                self.masks == self.ignore_index
+            )
+            if not bool(torch.all(valid_entries).item()):
+                raise UVMDataValidationError(
+                    "CollatedSegmentationBatch.masks contains values outside "
+                    f"[0, {self.num_classes}) and ignore_index={self.ignore_index}."
+                )
+        if len(self.image_ids) != b:
+            raise UVMShapeError("image_ids length must match batch_size.")
+        _validate_valid_regions_and_mask(
+            images=self.images,
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=self.valid_pixel_mask,
+            context="CollatedSegmentationBatch",
+        )
+        with torch.no_grad():
+            padded_mask = ~self.valid_pixel_mask
+            if bool(torch.any(padded_mask).item()) and not bool(
+                torch.all(self.masks[padded_mask] == self.ignore_index).item()
+            ):
+                raise UVMDataValidationError(
+                    "CollatedSegmentationBatch padded mask regions must equal ignore_index."
+                )
+
+    def validate(self) -> None:
+        self._validate_state()
+
+    def __post_init__(self) -> None:
+        self._validate_state()
+
+    @property
+    def batch_size(self) -> int:
+        return self.images.batch_size
+
+    @property
+    def device(self) -> torch.device:
+        return self.images.device
+
+    @property
+    def has_padding(self) -> bool:
+        canvas = self.images.spatial_size
+        return any(
+            orig != canvas or reg != (0, 0, canvas[1], canvas[0])
+            for orig, reg in zip(self.original_sizes, self.valid_regions, strict=True)
+        )
+
+    @property
+    def collation_config_hash(self) -> str:
+        return self.collation_config.compute_hash()
+
+    def validate_against_vocabulary(self, vocabulary: ClassVocabulary) -> None:
+        if not isinstance(vocabulary, ClassVocabulary):
+            raise UVMConfigError(
+                f"vocabulary must be ClassVocabulary, got {type(vocabulary).__name__}."
+            )
+        self.validate()
+        if self.num_classes != vocabulary.num_classes:
+            raise UVMDataValidationError(
+                f"CollatedSegmentationBatch num_classes={self.num_classes} mismatches "
+                f"ClassVocabulary num_classes={vocabulary.num_classes}."
+            )
+
+    def to(self, device: str | torch.device | None) -> CollatedSegmentationBatch:
+        self.validate()
+        target = resolve_device(device)
+        if devices_match(self.device, target):
+            return self
+        return CollatedSegmentationBatch(
+            images=self.images.to(target),
+            masks=move_to_device(self.masks, target),
+            num_classes=self.num_classes,
+            ignore_index=self.ignore_index,
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=move_to_device(self.valid_pixel_mask, target),
+            image_ids=self.image_ids,
+            collation_config=self.collation_config,
+        )
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {
+            "images_state": _serialize_image_batch_state(self.images),
+            "masks": self.masks,
+            "num_classes": self.num_classes,
+            "ignore_index": self.ignore_index,
+            "original_sizes": self.original_sizes,
+            "valid_regions": self.valid_regions,
+            "valid_pixel_mask": self.valid_pixel_mask,
+            "image_ids": self.image_ids,
+            "collation_config": self.collation_config,
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        object.__setattr__(self, "images", _restore_image_batch_state(state["images_state"]))
+        object.__setattr__(self, "masks", state["masks"])
+        object.__setattr__(self, "num_classes", state["num_classes"])
+        object.__setattr__(self, "ignore_index", state["ignore_index"])
+        object.__setattr__(self, "original_sizes", state["original_sizes"])
+        object.__setattr__(self, "valid_regions", state["valid_regions"])
+        object.__setattr__(self, "valid_pixel_mask", state["valid_pixel_mask"])
+        object.__setattr__(self, "image_ids", state["image_ids"])
+        object.__setattr__(self, "collation_config", state["collation_config"])
+        self._validate_state()
+
+
+@dataclass(frozen=True)
+class CollatedRegressionBatch:
+    """Collated continuous regression batch with optional missing-target masking."""
+
+    images: VisionImageBatch
+    targets: torch.Tensor
+    valid_target_mask: torch.Tensor
+    original_sizes: tuple[tuple[int, int], ...]
+    valid_regions: tuple[tuple[int, int, int, int], ...]
+    valid_pixel_mask: torch.Tensor
+    image_ids: tuple[str | int | None, ...]
+    collation_config: VisionCollationConfig
+
+    def _validate_state(self) -> None:
+        if not isinstance(self.images, VisionImageBatch):
+            raise UVMConfigError(
+                f"images must be VisionImageBatch, got {type(self.images).__name__}."
+            )
+        self.images.validate()
+        if not isinstance(self.collation_config, VisionCollationConfig):
+            raise UVMConfigError("collation_config must be VisionCollationConfig.")
+        b = self.images.batch_size
+        if (
+            not isinstance(self.targets, torch.Tensor)
+            or self.targets.dtype != torch.float32
+            or self.targets.ndim != 2
+            or int(self.targets.shape[0]) != b
+            or int(self.targets.shape[1]) < 1
+        ):
+            raise UVMShapeError(
+                f"CollatedRegressionBatch.targets must be float32 tensor of shape ({b}, D>=1)."
+            )
+        if (
+            not isinstance(self.valid_target_mask, torch.Tensor)
+            or self.valid_target_mask.dtype != torch.bool
+            or self.valid_target_mask.shape != self.targets.shape
+        ):
+            raise UVMShapeError(
+                "CollatedRegressionBatch.valid_target_mask must be bool tensor matching targets."
+            )
+        if not devices_match(self.targets.device, self.images.device):
+            ensure_same_device(self.images.tensor, self.targets)
+        if not devices_match(self.valid_target_mask.device, self.images.device):
+            ensure_same_device(self.images.tensor, self.valid_target_mask)
+        with torch.no_grad():
+            if bool(torch.any(self.valid_target_mask).item()) and not bool(
+                torch.all(torch.isfinite(self.targets[self.valid_target_mask])).item()
+            ):
+                raise UVMDataValidationError(
+                    "CollatedRegressionBatch.targets contains non-finite unmasked values."
+                )
+        if len(self.image_ids) != b:
+            raise UVMShapeError("image_ids length must match batch_size.")
+        _validate_valid_regions_and_mask(
+            images=self.images,
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=self.valid_pixel_mask,
+            context="CollatedRegressionBatch",
+        )
+
+    def validate(self) -> None:
+        self._validate_state()
+
+    def __post_init__(self) -> None:
+        self._validate_state()
+
+    @property
+    def batch_size(self) -> int:
+        return self.images.batch_size
+
+    @property
+    def num_targets(self) -> int:
+        return int(self.targets.shape[1])
+
+    @property
+    def device(self) -> torch.device:
+        return self.images.device
+
+    @property
+    def has_padding(self) -> bool:
+        canvas = self.images.spatial_size
+        return any(
+            orig != canvas or reg != (0, 0, canvas[1], canvas[0])
+            for orig, reg in zip(self.original_sizes, self.valid_regions, strict=True)
+        )
+
+    @property
+    def collation_config_hash(self) -> str:
+        return self.collation_config.compute_hash()
+
+    def to(self, device: str | torch.device | None) -> CollatedRegressionBatch:
+        self.validate()
+        target = resolve_device(device)
+        if devices_match(self.device, target):
+            return self
+        return CollatedRegressionBatch(
+            images=self.images.to(target),
+            targets=move_to_device(self.targets, target),
+            valid_target_mask=move_to_device(self.valid_target_mask, target),
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=move_to_device(self.valid_pixel_mask, target),
+            image_ids=self.image_ids,
+            collation_config=self.collation_config,
+        )
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {
+            "images_state": _serialize_image_batch_state(self.images),
+            "targets": self.targets,
+            "valid_target_mask": self.valid_target_mask,
+            "original_sizes": self.original_sizes,
+            "valid_regions": self.valid_regions,
+            "valid_pixel_mask": self.valid_pixel_mask,
+            "image_ids": self.image_ids,
+            "collation_config": self.collation_config,
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        object.__setattr__(self, "images", _restore_image_batch_state(state["images_state"]))
+        object.__setattr__(self, "targets", state["targets"])
+        object.__setattr__(self, "valid_target_mask", state["valid_target_mask"])
+        object.__setattr__(self, "original_sizes", state["original_sizes"])
+        object.__setattr__(self, "valid_regions", state["valid_regions"])
+        object.__setattr__(self, "valid_pixel_mask", state["valid_pixel_mask"])
+        object.__setattr__(self, "image_ids", state["image_ids"])
+        object.__setattr__(self, "collation_config", state["collation_config"])
+        self._validate_state()
+
+
+@dataclass(frozen=True)
+class CollatedCountingBatch:
+    """Collated direct object-counting batch."""
+
+    images: VisionImageBatch
+    counts: torch.Tensor
+    original_sizes: tuple[tuple[int, int], ...]
+    valid_regions: tuple[tuple[int, int, int, int], ...]
+    valid_pixel_mask: torch.Tensor
+    image_ids: tuple[str | int | None, ...]
+    collation_config: VisionCollationConfig
+
+    def _validate_state(self) -> None:
+        if not isinstance(self.images, VisionImageBatch):
+            raise UVMConfigError(
+                f"images must be VisionImageBatch, got {type(self.images).__name__}."
+            )
+        self.images.validate()
+        if not isinstance(self.collation_config, VisionCollationConfig):
+            raise UVMConfigError("collation_config must be VisionCollationConfig.")
+        b = self.images.batch_size
+        if (
+            not isinstance(self.counts, torch.Tensor)
+            or self.counts.dtype != torch.float32
+            or self.counts.ndim != 1
+            or int(self.counts.shape[0]) != b
+        ):
+            raise UVMShapeError(
+                f"CollatedCountingBatch.counts must be float32 tensor of shape ({b},)."
+            )
+        if not devices_match(self.counts.device, self.images.device):
+            ensure_same_device(self.images.tensor, self.counts)
+        with torch.no_grad():
+            if not bool(torch.all(torch.isfinite(self.counts)).item()) or bool(
+                torch.any(self.counts < 0.0).item()
+            ):
+                raise UVMDataValidationError(
+                    "CollatedCountingBatch.counts must contain finite values >= 0."
+                )
+        if len(self.image_ids) != b:
+            raise UVMShapeError("image_ids length must match batch_size.")
+        _validate_valid_regions_and_mask(
+            images=self.images,
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=self.valid_pixel_mask,
+            context="CollatedCountingBatch",
+        )
+
+    def validate(self) -> None:
+        self._validate_state()
+
+    def __post_init__(self) -> None:
+        self._validate_state()
+
+    @property
+    def batch_size(self) -> int:
+        return self.images.batch_size
+
+    @property
+    def device(self) -> torch.device:
+        return self.images.device
+
+    @property
+    def has_padding(self) -> bool:
+        canvas = self.images.spatial_size
+        return any(
+            orig != canvas or reg != (0, 0, canvas[1], canvas[0])
+            for orig, reg in zip(self.original_sizes, self.valid_regions, strict=True)
+        )
+
+    @property
+    def collation_config_hash(self) -> str:
+        return self.collation_config.compute_hash()
+
+    def to(self, device: str | torch.device | None) -> CollatedCountingBatch:
+        self.validate()
+        target = resolve_device(device)
+        if devices_match(self.device, target):
+            return self
+        return CollatedCountingBatch(
+            images=self.images.to(target),
+            counts=move_to_device(self.counts, target),
+            original_sizes=self.original_sizes,
+            valid_regions=self.valid_regions,
+            valid_pixel_mask=move_to_device(self.valid_pixel_mask, target),
+            image_ids=self.image_ids,
+            collation_config=self.collation_config,
+        )
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {
+            "images_state": _serialize_image_batch_state(self.images),
+            "counts": self.counts,
+            "original_sizes": self.original_sizes,
+            "valid_regions": self.valid_regions,
+            "valid_pixel_mask": self.valid_pixel_mask,
+            "image_ids": self.image_ids,
+            "collation_config": self.collation_config,
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        object.__setattr__(self, "images", _restore_image_batch_state(state["images_state"]))
+        object.__setattr__(self, "counts", state["counts"])
+        object.__setattr__(self, "original_sizes", state["original_sizes"])
+        object.__setattr__(self, "valid_regions", state["valid_regions"])
+        object.__setattr__(self, "valid_pixel_mask", state["valid_pixel_mask"])
+        object.__setattr__(self, "image_ids", state["image_ids"])
+        object.__setattr__(self, "collation_config", state["collation_config"])
+        self._validate_state()
+
+
+def collate_segmentation_samples(
+    samples: Sequence[AdaptedSegmentationSample | _WorkerPayload],
+    *,
+    config: VisionCollationConfig | None = None,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> CollatedSegmentationBatch:
+    """Collate segmentation samples into ``CollatedSegmentationBatch``."""
+    if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+        raise UVMConfigError(
+            "samples must be a sequence of AdaptedSegmentationSample, "
+            f"got {type(samples).__name__}."
+        )
+    if not samples:
+        raise UVMDataValidationError("collate_segmentation_samples() requires >= 1 sample.")
+    cfg = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    resolved_samples: list[AdaptedSegmentationSample] = []
+    for idx, item in enumerate(samples):
+        converted = reconstruct_worker_sample(item) if isinstance(item, _WorkerPayload) else item
+        if not isinstance(converted, AdaptedSegmentationSample):
+            raise UVMConfigError(
+                f"Sample {idx} must be AdaptedSegmentationSample, got {type(converted).__name__}."
+            )
+        resolved_samples.append(converted)
+
+    num_classes = resolved_samples[0].mask.num_classes
+    ignore_index = resolved_samples[0].mask.ignore_index
+    for idx, s in enumerate(resolved_samples[1:], start=1):
+        if s.mask.num_classes != num_classes or s.mask.ignore_index != ignore_index:
+            raise UVMDataValidationError(
+                f"Segmentation sample {idx} mask metadata ({s.mask.num_classes}, "
+                f"{s.mask.ignore_index}) mismatches sample 0 ({num_classes}, {ignore_index})."
+            )
+
+    img_batch, orig_sizes, regions, valid_mask = _collate_images(
+        [s.image for s in resolved_samples], cfg=cfg
+    )
+    target_h, target_w = img_batch.spatial_size
+    masks = torch.full(
+        (len(resolved_samples), target_h, target_w),
+        fill_value=ignore_index,
+        dtype=torch.int64,
+        device=img_batch.device,
+    )
+    for idx, s in enumerate(resolved_samples):
+        mh, mw = s.mask.spatial_size
+        masks[idx, :mh, :mw] = move_to_device(s.mask.tensor, img_batch.device)
+    image_ids = tuple(s.image.metadata.get("image_id") for s in resolved_samples)
+    return CollatedSegmentationBatch(
+        images=img_batch,
+        masks=masks,
+        num_classes=num_classes,
+        ignore_index=ignore_index,
+        original_sizes=orig_sizes,
+        valid_regions=regions,
+        valid_pixel_mask=valid_mask,
+        image_ids=image_ids,
+        collation_config=cfg,
+    )
+
+
+def collate_regression_samples(
+    samples: Sequence[AdaptedRegressionSample | _WorkerPayload],
+    *,
+    config: VisionCollationConfig | None = None,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> CollatedRegressionBatch:
+    """Collate continuous regression samples into ``CollatedRegressionBatch``."""
+    if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+        raise UVMConfigError(
+            "samples must be a sequence of AdaptedRegressionSample, "
+            f"got {type(samples).__name__}."
+        )
+    if not samples:
+        raise UVMDataValidationError("collate_regression_samples() requires >= 1 sample.")
+    cfg = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    resolved_samples: list[AdaptedRegressionSample] = []
+    for idx, item in enumerate(samples):
+        converted = reconstruct_worker_sample(item) if isinstance(item, _WorkerPayload) else item
+        if not isinstance(converted, AdaptedRegressionSample):
+            raise UVMConfigError(
+                f"Sample {idx} must be AdaptedRegressionSample, got {type(converted).__name__}."
+            )
+        resolved_samples.append(converted)
+
+    num_targets = int(resolved_samples[0].targets.shape[0])
+    for idx, s in enumerate(resolved_samples[1:], start=1):
+        s_num = int(s.targets.shape[0])
+        if s_num != num_targets:
+            raise UVMShapeError(
+                f"Regression sample {idx} num_targets={s_num} mismatches sample 0 "
+                f"num_targets={num_targets}."
+            )
+
+    img_batch, orig_sizes, regions, valid_mask = _collate_images(
+        [s.image for s in resolved_samples], cfg=cfg
+    )
+    target_rows = []
+    mask_rows = []
+    for s in resolved_samples:
+        vm = (
+            s.valid_mask
+            if s.valid_mask is not None
+            else torch.ones((num_targets,), dtype=torch.bool, device=s.targets.device)
+        )
+        t_clean = torch.where(
+            vm,
+            s.targets.to(dtype=torch.float32),
+            torch.zeros_like(s.targets, dtype=torch.float32),
+        )
+        target_rows.append(move_to_device(t_clean, img_batch.device))
+        mask_rows.append(move_to_device(vm.to(dtype=torch.bool), img_batch.device))
+    targets = torch.stack(target_rows, dim=0)
+    valid_target_mask = torch.stack(mask_rows, dim=0)
+    image_ids = tuple(s.image.metadata.get("image_id") for s in resolved_samples)
+    return CollatedRegressionBatch(
+        images=img_batch,
+        targets=targets,
+        valid_target_mask=valid_target_mask,
+        original_sizes=orig_sizes,
+        valid_regions=regions,
+        valid_pixel_mask=valid_mask,
+        image_ids=image_ids,
+        collation_config=cfg,
+    )
+
+
+def collate_counting_samples(
+    samples: Sequence[AdaptedCountingSample | _WorkerPayload],
+    *,
+    config: VisionCollationConfig | None = None,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> CollatedCountingBatch:
+    """Collate object-counting samples into ``CollatedCountingBatch``."""
+    if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+        raise UVMConfigError(
+            "samples must be a sequence of AdaptedCountingSample, "
+            f"got {type(samples).__name__}."
+        )
+    if not samples:
+        raise UVMDataValidationError("collate_counting_samples() requires >= 1 sample.")
+    cfg = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    resolved_samples: list[AdaptedCountingSample] = []
+    for idx, item in enumerate(samples):
+        converted = reconstruct_worker_sample(item) if isinstance(item, _WorkerPayload) else item
+        if not isinstance(converted, AdaptedCountingSample):
+            raise UVMConfigError(
+                f"Sample {idx} must be AdaptedCountingSample, got {type(converted).__name__}."
+            )
+        resolved_samples.append(converted)
+
+    img_batch, orig_sizes, regions, valid_mask = _collate_images(
+        [s.image for s in resolved_samples], cfg=cfg
+    )
+    counts = torch.tensor(
+        [s.count for s in resolved_samples], dtype=torch.float32, device=img_batch.device
+    )
+    image_ids = tuple(s.image.metadata.get("image_id") for s in resolved_samples)
+    return CollatedCountingBatch(
+        images=img_batch,
+        counts=counts,
+        original_sizes=orig_sizes,
+        valid_regions=regions,
+        valid_pixel_mask=valid_mask,
+        image_ids=image_ids,
+        collation_config=cfg,
+    )
+
+
+class _SegmentationCollateFn:
+    def __init__(self, config: VisionCollationConfig) -> None:
+        self._config = config
+
+    def __call__(
+        self, samples: Sequence[AdaptedSegmentationSample | _WorkerPayload]
+    ) -> CollatedSegmentationBatch:
+        return collate_segmentation_samples(samples, config=self._config)
+
+
+class _RegressionCollateFn:
+    def __init__(self, config: VisionCollationConfig) -> None:
+        self._config = config
+
+    def __call__(
+        self, samples: Sequence[AdaptedRegressionSample | _WorkerPayload]
+    ) -> CollatedRegressionBatch:
+        return collate_regression_samples(samples, config=self._config)
+
+
+class _CountingCollateFn:
+    def __init__(self, config: VisionCollationConfig) -> None:
+        self._config = config
+
+    def __call__(
+        self, samples: Sequence[AdaptedCountingSample | _WorkerPayload]
+    ) -> CollatedCountingBatch:
+        return collate_counting_samples(samples, config=self._config)
+
+
+def make_segmentation_collate_fn(
+    config: VisionCollationConfig | None = None,
+    *,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> Callable[
+    [Sequence[AdaptedSegmentationSample | _WorkerPayload]], CollatedSegmentationBatch
+]:
+    """Build a picklable segmentation collate callable bound to ``VisionCollationConfig``."""
+    resolved = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    return _SegmentationCollateFn(resolved)
+
+
+def make_regression_collate_fn(
+    config: VisionCollationConfig | None = None,
+    *,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> Callable[
+    [Sequence[AdaptedRegressionSample | _WorkerPayload]], CollatedRegressionBatch
+]:
+    """Build a picklable regression collate callable bound to ``VisionCollationConfig``."""
+    resolved = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    return _RegressionCollateFn(resolved)
+
+
+def make_counting_collate_fn(
+    config: VisionCollationConfig | None = None,
+    *,
+    input_spec: VisionInputSpec | None = None,
+    pad_to_max: bool = False,
+    pad_to_divisible: int | None = None,
+    pad_value: float = 0.0,
+    pad_placement: PadPlacement = "top_left",
+) -> Callable[
+    [Sequence[AdaptedCountingSample | _WorkerPayload]], CollatedCountingBatch
+]:
+    """Build a picklable counting collate callable bound to ``VisionCollationConfig``."""
+    resolved = _resolve_collation_config(
+        config=config,
+        input_spec=input_spec,
+        pad_to_max=pad_to_max,
+        pad_to_divisible=pad_to_divisible,
+        pad_value=pad_value,
+        pad_placement=pad_placement,
+    )
+    return _CountingCollateFn(resolved)
+
+
 __all__ = [
     "CollatedClassificationBatch",
+    "CollatedCountingBatch",
     "CollatedDetectionBatch",
+    "CollatedRegressionBatch",
+    "CollatedSegmentationBatch",
     "PadPlacement",
     "VisionCollationConfig",
     "collate_classification_samples",
+    "collate_counting_samples",
     "collate_detection_samples",
+    "collate_regression_samples",
+    "collate_segmentation_samples",
     "make_classification_collate_fn",
+    "make_counting_collate_fn",
     "make_detection_collate_fn",
+    "make_regression_collate_fn",
+    "make_segmentation_collate_fn",
 ]
