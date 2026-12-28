@@ -37,10 +37,6 @@ class VisionTaskProtocol(
     def requires_input_spec(self) -> bool:
         """Return True when this task requires an explicit ``VisionInputSpec`` contract."""
 
-    @property
-    def num_classes(self) -> int:
-        """Return the number of target classes declared by this task."""
-
     def validate_input_batch(self, images: VisionImageBatch) -> None:
         """Validate ``images`` against this task's input contract."""
 
@@ -105,6 +101,7 @@ def validate_vision_schema_header(
     expected_output_kind: str,
     expected_fields: tuple[str, ...],
     task_label: str,
+    require_vocabulary: bool = True,
 ) -> None:
     """Validate common ``OutputSchema`` integrity, task kind, fields, vocabulary, and input spec."""
     if not isinstance(schema, OutputSchema):
@@ -130,8 +127,13 @@ def validate_vision_schema_header(
         raise UVMConfigError(
             f"{task_label} requires fields=={expected_fields!r}, got {schema.fields!r}."
         )
-    if schema.vocabulary is None or not isinstance(schema.vocabulary, ClassVocabulary):
-        raise UVMConfigError(f"{task_label} OutputSchema requires a ClassVocabulary.")
+    if require_vocabulary:
+        if schema.vocabulary is None or not isinstance(schema.vocabulary, ClassVocabulary):
+            raise UVMConfigError(f"{task_label} OutputSchema requires a ClassVocabulary.")
+    elif schema.vocabulary is not None:
+        raise UVMConfigError(
+            f"{task_label} OutputSchema must not define a ClassVocabulary."
+        )
     if "vision_input_spec" in schema.metadata:
         raw_spec = unfreeze_to_json(
             schema.metadata["vision_input_spec"], "OutputSchema.metadata.vision_input_spec"

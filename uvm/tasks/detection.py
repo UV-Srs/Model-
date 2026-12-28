@@ -399,7 +399,11 @@ def validate_detection_outputs(
 
 @runtime_checkable
 class VisionDetectionTaskProtocol(VisionTaskProtocol, Protocol):
-    """Minimum structural contract for future UVM object-detection tasks."""
+    """Minimum structural contract for UVM object-detection tasks."""
+
+    @property
+    def num_classes(self) -> int:
+        """Return the number of target classes declared by this task."""
 
     @property
     def box_format(self) -> BoxFormat:

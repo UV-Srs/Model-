@@ -16,6 +16,16 @@ from uvm.tasks.classification import (
     validate_classification_logits,
     validate_vision_classification_schema,
 )
+from uvm.tasks.counting import (
+    VISION_COUNTING_TASK_TYPE,
+    CountingLossKind,
+    CountingPrediction,
+    VisionCountingLossConfig,
+    VisionCountingTask,
+    VisionCountingTaskProtocol,
+    build_vision_counting_schema,
+    validate_vision_counting_schema,
+)
 from uvm.tasks.detection import (
     DEFAULT_FCOS_STRIDE_RANGES,
     VISION_DETECTION_FIELDS,
@@ -34,6 +44,26 @@ from uvm.tasks.detection import (
     parse_detection_schema_box_contract,
     validate_detection_outputs,
     validate_vision_detection_schema,
+)
+from uvm.tasks.regression import (
+    VISION_REGRESSION_TASK_TYPE,
+    RegressionLossKind,
+    RegressionPrediction,
+    TargetNormalization,
+    VisionRegressionLossConfig,
+    VisionRegressionTask,
+    VisionRegressionTaskProtocol,
+    build_vision_regression_schema,
+    validate_vision_regression_schema,
+)
+from uvm.tasks.segmentation import (
+    VISION_SEGMENTATION_TASK_TYPE,
+    SegmentationPrediction,
+    VisionSegmentationLossConfig,
+    VisionSegmentationTask,
+    VisionSegmentationTaskProtocol,
+    build_vision_segmentation_schema,
+    validate_vision_segmentation_schema,
 )
 from uvm.vision.core import VisionInputSpec, parse_box_format, parse_coordinate_system
 
@@ -63,7 +93,7 @@ def extract_vision_input_spec(model_spec: ModelSpec) -> VisionInputSpec | None:
 
 
 def validate_vision_model_spec(model_spec: ModelSpec) -> None:
-    """Validate that ``model_spec`` forms a consistent vision classification or detection spec."""
+    """Validate that ``model_spec`` forms a consistent UVM Vision specification."""
     if not isinstance(model_spec, ModelSpec):
         raise UVMConfigError(f"Expected ModelSpec, got {type(model_spec).__name__}.")
     schema = model_spec.output_schema
@@ -71,10 +101,16 @@ def validate_vision_model_spec(model_spec: ModelSpec) -> None:
         validate_vision_classification_schema(schema)
     elif schema.task_type == VISION_DETECTION_TASK_TYPE:
         validate_vision_detection_schema(schema)
+    elif schema.task_type == VISION_SEGMENTATION_TASK_TYPE:
+        validate_vision_segmentation_schema(schema)
+    elif schema.task_type == VISION_REGRESSION_TASK_TYPE:
+        validate_vision_regression_schema(schema)
+    elif schema.task_type == VISION_COUNTING_TASK_TYPE:
+        validate_vision_counting_schema(schema)
     else:
         raise UVMConfigError(
-            f"Unsupported vision task_type {schema.task_type!r}; "
-            "expected 'classification' or 'detection'."
+            f"Unsupported vision task_type {schema.task_type!r}; expected one of "
+            "'classification', 'detection', 'semantic_segmentation', 'regression', or 'counting'."
         )
     extract_vision_input_spec(model_spec)
 
@@ -145,23 +181,44 @@ def validate_vision_task_model_spec(
 __all__ = [
     "DEFAULT_FCOS_STRIDE_RANGES",
     "VISION_CLASSIFICATION_TASK_TYPE",
+    "VISION_COUNTING_TASK_TYPE",
     "VISION_DETECTION_FIELDS",
     "VISION_DETECTION_TASK_TYPE",
+    "VISION_REGRESSION_TASK_TYPE",
+    "VISION_SEGMENTATION_TASK_TYPE",
     "ClassificationPrediction",
+    "CountingLossKind",
+    "CountingPrediction",
     "DetectionPrediction",
     "FCOSInferenceConfig",
     "FCOSLossConfig",
     "FCOSRawOutputProtocol",
+    "RegressionLossKind",
+    "RegressionPrediction",
+    "SegmentationPrediction",
+    "TargetNormalization",
     "VisionClassificationBatch",
     "VisionClassificationTask",
     "VisionClassificationTaskProtocol",
+    "VisionCountingLossConfig",
+    "VisionCountingTask",
+    "VisionCountingTaskProtocol",
     "VisionDetectionBatch",
     "VisionDetectionSamplePrediction",
     "VisionDetectionTaskProtocol",
     "VisionFCOSDetectionTask",
+    "VisionRegressionLossConfig",
+    "VisionRegressionTask",
+    "VisionRegressionTaskProtocol",
+    "VisionSegmentationLossConfig",
+    "VisionSegmentationTask",
+    "VisionSegmentationTaskProtocol",
     "VisionTaskProtocol",
     "build_vision_classification_schema",
+    "build_vision_counting_schema",
     "build_vision_detection_schema",
+    "build_vision_regression_schema",
+    "build_vision_segmentation_schema",
     "canonicalize_detection_boxes",
     "extract_vision_input_spec",
     "format_detection_boxes",
@@ -169,7 +226,10 @@ __all__ = [
     "validate_classification_logits",
     "validate_detection_outputs",
     "validate_vision_classification_schema",
+    "validate_vision_counting_schema",
     "validate_vision_detection_schema",
     "validate_vision_model_spec",
+    "validate_vision_regression_schema",
+    "validate_vision_segmentation_schema",
     "validate_vision_task_model_spec",
 ]

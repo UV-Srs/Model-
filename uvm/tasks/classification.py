@@ -224,7 +224,11 @@ def validate_classification_logits(
 
 @runtime_checkable
 class VisionClassificationTaskProtocol(VisionTaskProtocol, Protocol):
-    """Minimum structural contract for future UVM vision classification tasks."""
+    """Minimum structural contract for UVM vision classification tasks."""
+
+    @property
+    def num_classes(self) -> int:
+        """Return the number of target classes declared by this task."""
 
     def predict_logits(self, model: UVMModule, images: VisionImageBatch) -> torch.Tensor:
         """Run forward inference returning ``(N, num_classes)`` logits on ``images.device``."""
