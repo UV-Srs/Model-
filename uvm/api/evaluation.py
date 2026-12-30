@@ -18,7 +18,7 @@ Dependencies:
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -29,11 +29,16 @@ from uvm.api.config import EvaluationRunConfig
 from uvm.api.data import PreparedDatasetBundle
 from uvm.core.contracts import TaskEvalResult, TrainableTaskProtocol
 from uvm.core.exceptions import UVMCheckpointError, UVMConfigError, UVMDataValidationError
-from uvm.core.specs import DatasetReference
+from uvm.core.schema import unfreeze_to_json
+from uvm.core.specs import DatasetReference, ModelSpec
 from uvm.data.vision import (
     VisionCollationConfig,
+    as_worker_dataset,
     make_classification_collate_fn,
+    make_counting_collate_fn,
     make_detection_collate_fn,
+    make_regression_collate_fn,
+    make_segmentation_collate_fn,
 )
 from uvm.evaluation.diagnostics import (
     EvaluationDiagnosticReport,
@@ -49,10 +54,17 @@ from uvm.instances.factory import ModelBuilderRegistry, ModelInstanceFactory
 from uvm.instances.manifests import EvaluationRecord
 from uvm.instances.registry import WorkspaceRegistry
 from uvm.tasks import (
+    TargetNormalization,
     VisionClassificationTask,
+    VisionCountingTask,
     VisionFCOSDetectionTask,
+    VisionRegressionTask,
+    VisionSegmentationTask,
     build_vision_classification_schema,
+    build_vision_counting_schema,
     build_vision_detection_schema,
+    build_vision_regression_schema,
+    build_vision_segmentation_schema,
 )
 
 
@@ -67,11 +79,31 @@ class EvaluationRunResult:
     saved_record: EvaluationRecord | None
 
 
+def _build_eval_collate_fn(
+    task_type: str, col_cfg: VisionCollationConfig
+) -> Callable[[list[Any]], Any]:
+    if task_type == "classification":
+        return make_classification_collate_fn(col_cfg)
+    if task_type == "detection":
+        return make_detection_collate_fn(col_cfg)
+    if task_type == "semantic_segmentation":
+        return make_segmentation_collate_fn(col_cfg)
+    if task_type == "regression":
+        return make_regression_collate_fn(col_cfg)
+    if task_type == "counting":
+        return make_counting_collate_fn(col_cfg)
+    raise UVMConfigError(f"Unsupported task_type {task_type!r} for evaluate_model().")
+
+
 def _build_eval_task(
     config: EvaluationRunConfig,
     bundle: PreparedDatasetBundle,
+    *,
+    model_spec: ModelSpec | None = None,
 ) -> TrainableTaskProtocol:
     if bundle.task_type == "classification":
+        if bundle.vocabulary is None:
+            raise UVMConfigError("Classification evaluation requires a ClassVocabulary.")
         schema = build_vision_classification_schema(
             vocabulary=bundle.vocabulary, input_spec=bundle.input_spec
         )
@@ -81,6 +113,8 @@ def _build_eval_task(
             output_schema=schema,
         )
     if bundle.task_type == "detection":
+        if bundle.vocabulary is None:
+            raise UVMConfigError("Detection evaluation requires a ClassVocabulary.")
         schema = build_vision_detection_schema(
             vocabulary=bundle.vocabulary, input_spec=bundle.input_spec
         )
@@ -89,6 +123,59 @@ def _build_eval_task(
             input_spec=bundle.input_spec,
             output_schema=schema,
             evaluation_config=config.detection_eval_config,
+        )
+    if bundle.task_type == "semantic_segmentation":
+        if bundle.vocabulary is None:
+            raise UVMConfigError("Semantic segmentation evaluation requires a ClassVocabulary.")
+        schema_meta = model_spec.output_schema.metadata if model_spec is not None else {}
+        ignore_idx = int(
+            schema_meta.get(
+                "ignore_index",
+                bundle.ignore_index if bundle.ignore_index is not None else 255,
+            )
+        )
+        schema = build_vision_segmentation_schema(
+            vocabulary=bundle.vocabulary,
+            ignore_index=ignore_idx,
+            input_spec=bundle.input_spec,
+        )
+        return VisionSegmentationTask(
+            vocabulary=bundle.vocabulary,
+            ignore_index=ignore_idx,
+            input_spec=bundle.input_spec,
+            output_schema=schema,
+        )
+    if bundle.task_type == "regression":
+        if bundle.target_names is None:
+            raise UVMConfigError("Regression evaluation requires target_names.")
+        target_norm: TargetNormalization | None = None
+        if model_spec is not None and "target_normalization" in model_spec.output_schema.metadata:
+            raw_norm = unfreeze_to_json(
+                model_spec.output_schema.metadata["target_normalization"],
+                "OutputSchema.metadata.target_normalization",
+            )
+            target_norm = TargetNormalization.from_dict(raw_norm)
+        schema = build_vision_regression_schema(
+            bundle.target_names,
+            units=bundle.units,
+            target_normalization=target_norm,
+            input_spec=bundle.input_spec,
+        )
+        return VisionRegressionTask(
+            target_names=bundle.target_names,
+            units=bundle.units,
+            target_normalization=target_norm,
+            input_spec=bundle.input_spec,
+            output_schema=schema,
+        )
+    if bundle.task_type == "counting":
+        schema_meta = model_spec.output_schema.metadata if model_spec is not None else {}
+        unit = str(schema_meta.get("unit", bundle.unit if bundle.unit is not None else "objects"))
+        schema = build_vision_counting_schema(unit=unit, input_spec=bundle.input_spec)
+        return VisionCountingTask(
+            unit=unit,
+            input_spec=bundle.input_spec,
+            output_schema=schema,
         )
     raise UVMConfigError(f"Unsupported task_type {bundle.task_type!r} for evaluate_model().")
 
@@ -121,20 +208,18 @@ def evaluate_model(
         if config.collation is None
         else config.collation
     )
-    collate_fn = (
-        make_classification_collate_fn(col_cfg)
-        if dataset_bundle.task_type == "classification"
-        else make_detection_collate_fn(col_cfg)
-    )
+    collate_fn = _build_eval_collate_fn(dataset_bundle.task_type, col_cfg)
+    ds_for_loader: Any = as_worker_dataset(eval_ds) if config.num_workers > 0 else eval_ds
     eval_loader: DataLoader[Any] = DataLoader(
-        eval_ds,  # type: ignore[arg-type]
+        ds_for_loader,
         batch_size=config.batch_size,
         shuffle=False,
         num_workers=config.num_workers,
         collate_fn=collate_fn,
     )
 
-    task = _build_eval_task(config, dataset_bundle)
+    ws = WorkspaceRegistry(Path(config.workspace_root)).get(config.model_id)
+    task = _build_eval_task(config, dataset_bundle, model_spec=ws.model_spec)
     factory = ModelInstanceFactory(config.workspace_root, builder_registry=builder_registry)
     instance = factory.load_for_evaluation(
         config.model_id,

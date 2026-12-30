@@ -34,11 +34,17 @@ import torch
 from uvm.architectures import (
     UVMBackboneConfig,
     UVMClassifierConfig,
+    UVMCounterConfig,
     UVMFCOSDetectorConfig,
     UVMMnistCNN,
+    UVMRegressorConfig,
+    UVMSegmenterConfig,
     build_backbone,
     build_classifier,
+    build_counter,
     build_fcos_detector,
+    build_regressor,
+    build_segmenter,
 )
 from uvm.core.contracts import (
     ModelSpecAwareTaskProtocol,
@@ -189,6 +195,55 @@ def _build_uvm_fcos_detector(spec: ModelSpec, device: torch.device | None) -> UV
     return build_fcos_detector(config=cfg, device=device)
 
 
+def _build_uvm_segmenter(spec: ModelSpec, device: torch.device | None) -> UVMModule:
+    if spec.output_schema.task_type != "semantic_segmentation":
+        raise UVMConfigError(
+            "uvm_segmenter requires OutputSchema.task_type == 'semantic_segmentation', "
+            f"got {spec.output_schema.task_type!r}."
+        )
+    cfg_raw = dict(unfreeze_to_json(spec.architecture_config, "ModelSpec.architecture_config"))
+    cfg = UVMSegmenterConfig.from_dict(cfg_raw)
+    if spec.output_schema.vocabulary is not None:
+        expected_nc = spec.output_schema.vocabulary.num_classes
+        if cfg.num_classes != expected_nc:
+            raise UVMConfigError(
+                f"uvm_segmenter num_classes={cfg.num_classes} mismatches "
+                f"vocabulary num_classes={expected_nc}."
+            )
+    return build_segmenter(config=cfg, device=device)
+
+
+def _build_uvm_regressor(spec: ModelSpec, device: torch.device | None) -> UVMModule:
+    if spec.output_schema.task_type != "regression":
+        raise UVMConfigError(
+            "uvm_regressor requires OutputSchema.task_type == 'regression', "
+            f"got {spec.output_schema.task_type!r}."
+        )
+    if spec.output_schema.vocabulary is not None:
+        raise UVMConfigError("uvm_regressor requires OutputSchema.vocabulary to be None.")
+    cfg_raw = dict(unfreeze_to_json(spec.architecture_config, "ModelSpec.architecture_config"))
+    cfg = UVMRegressorConfig.from_dict(cfg_raw)
+    if len(spec.output_schema.fields) != cfg.target_dim:
+        raise UVMConfigError(
+            f"uvm_regressor target_dim={cfg.target_dim} mismatches OutputSchema "
+            f"fields length={len(spec.output_schema.fields)}."
+        )
+    return build_regressor(config=cfg, device=device)
+
+
+def _build_uvm_counter(spec: ModelSpec, device: torch.device | None) -> UVMModule:
+    if spec.output_schema.task_type != "counting":
+        raise UVMConfigError(
+            "uvm_counter requires OutputSchema.task_type == 'counting', "
+            f"got {spec.output_schema.task_type!r}."
+        )
+    if spec.output_schema.vocabulary is not None:
+        raise UVMConfigError("uvm_counter requires OutputSchema.vocabulary to be None.")
+    cfg_raw = dict(unfreeze_to_json(spec.architecture_config, "ModelSpec.architecture_config"))
+    cfg = UVMCounterConfig.from_dict(cfg_raw)
+    return build_counter(config=cfg, device=device)
+
+
 class ModelBuilderRegistry:
     """Explicit registry mapping architecture names to deterministic ``UVMModule`` builders.
 
@@ -204,6 +259,9 @@ class ModelBuilderRegistry:
             self.register("uvm_backbone", _build_uvm_backbone)
             self.register("uvm_classifier", _build_uvm_classifier)
             self.register("uvm_fcos_detector", _build_uvm_fcos_detector)
+            self.register("uvm_segmenter", _build_uvm_segmenter)
+            self.register("uvm_regressor", _build_uvm_regressor)
+            self.register("uvm_counter", _build_uvm_counter)
 
     def register(
         self,

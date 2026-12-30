@@ -88,14 +88,16 @@ FORMAT_CAPABILITIES: Mapping[VisionDatasetFormat, FormatCapabilities] = MappingP
     {
         "uvm_native": FormatCapabilities(
             format_name="uvm_native",
-            supported_tasks=frozenset({"classification", "detection"}),
+            supported_tasks=frozenset(
+                {"classification", "detection", "semantic_segmentation", "regression", "counting"}
+            ),
             supports_empty_images=True,
             supports_is_difficult=True,
             supports_is_crowd=True,
             supports_annotation_ids=True,
             supports_extra_metadata=True,
             supports_non_contiguous_category_ids=False,
-            supports_segmentation=False,
+            supports_segmentation=True,
         ),
         "coco": FormatCapabilities(
             format_name="coco",

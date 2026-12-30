@@ -13,6 +13,9 @@ Public Interfaces:
     - ``MetricDiagnostic``
     - ``ClassificationDiagnostics``
     - ``DetectionDiagnostics``
+    - ``SegmentationDiagnostics``
+    - ``RegressionDiagnostics``
+    - ``CountingDiagnostics``
     - ``EvaluationDiagnosticReport``
     - ``ModelComparisonEntry``
     - ``ModelComparisonReport``
@@ -182,6 +185,83 @@ KNOWN_METRIC_SPECS: Mapping[str, MetricSpec] = MappingProxyType(
             aggregation="mean_tp",
             valid_range=(0.0, 1.0),
             semantics="matched_true_positive_mean_iou",
+        ),
+        "seg_mean_iou": MetricSpec(
+            name="seg_mean_iou",
+            direction="higher_is_better",
+            aggregation="macro_present",
+            valid_range=(0.0, 1.0),
+            semantics="dataset_confusion_matrix_mean_iou",
+        ),
+        "mean_dice": MetricSpec(
+            name="mean_dice",
+            direction="higher_is_better",
+            aggregation="macro_present",
+            valid_range=(0.0, 1.0),
+            semantics="dataset_confusion_matrix_mean_dice",
+        ),
+        "pixel_accuracy": MetricSpec(
+            name="pixel_accuracy",
+            direction="higher_is_better",
+            aggregation="micro",
+            valid_range=(0.0, 1.0),
+            semantics="valid_pixel_accuracy",
+        ),
+        "mae": MetricSpec(
+            name="mae",
+            direction="lower_is_better",
+            aggregation="macro",
+            valid_range=(0.0, None),
+            semantics="mean_absolute_error_original_units",
+        ),
+        "mse": MetricSpec(
+            name="mse",
+            direction="lower_is_better",
+            aggregation="macro",
+            valid_range=(0.0, None),
+            semantics="mean_squared_error_original_units",
+        ),
+        "rmse": MetricSpec(
+            name="rmse",
+            direction="lower_is_better",
+            aggregation="macro",
+            valid_range=(0.0, None),
+            semantics="root_mean_squared_error_original_units",
+        ),
+        "r2": MetricSpec(
+            name="r2",
+            direction="higher_is_better",
+            aggregation="macro",
+            valid_range=(None, 1.0),
+            semantics="coefficient_of_determination",
+        ),
+        "count_mae": MetricSpec(
+            name="count_mae",
+            direction="lower_is_better",
+            aggregation="mean",
+            valid_range=(0.0, None),
+            semantics="counting_mean_absolute_error",
+        ),
+        "count_rmse": MetricSpec(
+            name="count_rmse",
+            direction="lower_is_better",
+            aggregation="rms",
+            valid_range=(0.0, None),
+            semantics="counting_root_mean_squared_error",
+        ),
+        "zero_scene_mae": MetricSpec(
+            name="zero_scene_mae",
+            direction="lower_is_better",
+            aggregation="mean",
+            valid_range=(0.0, None),
+            semantics="zero_count_scene_mean_absolute_error",
+        ),
+        "non_zero_mape": MetricSpec(
+            name="non_zero_mape",
+            direction="lower_is_better",
+            aggregation="mean",
+            valid_range=(0.0, None),
+            semantics="positive_count_mean_absolute_percentage_error",
         ),
     }
 )
@@ -367,6 +447,59 @@ class DetectionDiagnostics:
 
 
 @dataclass(frozen=True)
+class SegmentationDiagnostics:
+    """Structured semantic segmentation diagnostics extracted from evaluation details."""
+
+    num_classes: int
+    class_names: tuple[str, ...] | None
+    pixel_accuracy: float
+    seg_mean_iou: float
+    mean_dice: float
+    per_class_iou: Mapping[int, float | None]
+    per_class_dice: Mapping[int, float | None]
+    missing_classes: tuple[int, ...]
+    best_class: int | None
+    worst_class: int | None
+    valid_pixel_count: int
+    confusion_matrix_shape: tuple[int, int] | None
+
+
+@dataclass(frozen=True)
+class RegressionDiagnostics:
+    """Structured continuous regression diagnostics extracted from evaluation details."""
+
+    target_dim: int
+    target_names: tuple[str, ...] | None
+    units: Mapping[str, str]
+    mae: float
+    mse: float
+    rmse: float
+    r2: float
+    r2_defined: bool
+    per_target_mae: tuple[float | None, ...]
+    per_target_mse: tuple[float | None, ...]
+    per_target_rmse: tuple[float | None, ...]
+    per_target_r2: tuple[float | None, ...]
+    valid_counts: tuple[int, ...]
+    undefined_r2_targets: tuple[int, ...]
+    worst_target: int | None
+
+
+@dataclass(frozen=True)
+class CountingDiagnostics:
+    """Structured direct object-counting diagnostics extracted from evaluation details."""
+
+    unit: str | None
+    count_mae: float
+    count_rmse: float
+    mean_count_error: float
+    zero_scene_mae: float | None
+    non_zero_mape: float | None
+    num_samples: int
+    num_zero_scenes: int
+
+
+@dataclass(frozen=True)
 class EvaluationDiagnosticReport:
     """Immutable diagnostic report for a single evaluation snapshot."""
 
@@ -382,6 +515,9 @@ class EvaluationDiagnosticReport:
     warnings: tuple[str, ...]
     limitations: tuple[str, ...]
     is_valid: bool
+    segmentation_diagnostics: SegmentationDiagnostics | None = None
+    regression_diagnostics: RegressionDiagnostics | None = None
+    counting_diagnostics: CountingDiagnostics | None = None
 
 
 @dataclass(frozen=True)
@@ -552,6 +688,148 @@ def _analyze_detection_details(
     )
 
 
+def _analyze_segmentation_details(
+    details: Any,
+    *,
+    vocabulary: ClassVocabulary | None,
+    warnings: list[str],
+) -> SegmentationDiagnostics | None:
+    required = (
+        "pixel_accuracy",
+        "seg_mean_iou",
+        "mean_dice",
+        "per_class_iou",
+        "per_class_dice",
+        "valid_pixel_count",
+    )
+    if details is None or not all(hasattr(details, attr) for attr in required):
+        return None
+    per_iou = {
+        int(k): (None if v is None else float(v)) for k, v in details.per_class_iou.items()
+    }
+    per_dice = {
+        int(k): (None if v is None else float(v)) for k, v in details.per_class_dice.items()
+    }
+    missing = tuple(sorted(k for k, v in per_iou.items() if v is None))
+    if missing:
+        warnings.append(
+            f"Segmentation evaluation has absent/unpredicted classes with undefined IoU: {missing}."
+        )
+    valid_cls = [k for k, v in per_iou.items() if v is not None]
+    best_c = max(valid_cls, key=lambda k: float(per_iou[k])) if valid_cls else None  # type: ignore[arg-type]
+    worst_c = min(valid_cls, key=lambda k: float(per_iou[k])) if valid_cls else None  # type: ignore[arg-type]
+    cm = getattr(details, "confusion_matrix", None)
+    cm_shape: tuple[int, int] | None = None
+    if cm is not None and hasattr(cm, "shape") and len(cm.shape) == 2:
+        cm_shape = (int(cm.shape[0]), int(cm.shape[1]))
+    num_classes = len(per_iou) if per_iou else (vocabulary.num_classes if vocabulary else 0)
+    return SegmentationDiagnostics(
+        num_classes=num_classes,
+        class_names=vocabulary.classes if vocabulary is not None else None,
+        pixel_accuracy=float(details.pixel_accuracy),
+        seg_mean_iou=float(details.seg_mean_iou),
+        mean_dice=float(details.mean_dice),
+        per_class_iou=MappingProxyType(per_iou),
+        per_class_dice=MappingProxyType(per_dice),
+        missing_classes=missing,
+        best_class=best_c,
+        worst_class=worst_c,
+        valid_pixel_count=int(details.valid_pixel_count),
+        confusion_matrix_shape=cm_shape,
+    )
+
+
+def _analyze_regression_details(
+    details: Any,
+    *,
+    output_schema: OutputSchema | None,
+    warnings: list[str],
+) -> RegressionDiagnostics | None:
+    required = (
+        "mae",
+        "mse",
+        "rmse",
+        "r2",
+        "r2_defined",
+        "per_target_mae",
+        "per_target_mse",
+        "per_target_rmse",
+        "per_target_r2",
+        "valid_counts",
+    )
+    if details is None or not all(hasattr(details, attr) for attr in required):
+        return None
+    pt_mae = tuple(None if v is None else float(v) for v in details.per_target_mae)
+    pt_mse = tuple(None if v is None else float(v) for v in details.per_target_mse)
+    pt_rmse = tuple(None if v is None else float(v) for v in details.per_target_rmse)
+    pt_r2 = tuple(None if v is None else float(v) for v in details.per_target_r2)
+    counts = tuple(int(c) for c in details.valid_counts)
+    undef_r2 = tuple(idx for idx, val in enumerate(pt_r2) if val is None)
+    if not bool(details.r2_defined):
+        warnings.append("Regression R2 is undefined across all targets.")
+    elif undef_r2:
+        warnings.append(f"Regression R2 is undefined for targets at indices {undef_r2}.")
+    valid_dims = [idx for idx, val in enumerate(pt_mae) if val is not None]
+    worst_t = max(valid_dims, key=lambda idx: float(pt_mae[idx])) if valid_dims else None  # type: ignore[arg-type]
+    target_names = output_schema.fields if output_schema is not None else None
+    units = dict(output_schema.units) if output_schema is not None else {}
+    return RegressionDiagnostics(
+        target_dim=len(pt_mae),
+        target_names=target_names,
+        units=MappingProxyType(units),
+        mae=float(details.mae),
+        mse=float(details.mse),
+        rmse=float(details.rmse),
+        r2=float(details.r2),
+        r2_defined=bool(details.r2_defined),
+        per_target_mae=pt_mae,
+        per_target_mse=pt_mse,
+        per_target_rmse=pt_rmse,
+        per_target_r2=pt_r2,
+        valid_counts=counts,
+        undefined_r2_targets=undef_r2,
+        worst_target=worst_t,
+    )
+
+
+def _analyze_counting_details(
+    details: Any,
+    *,
+    output_schema: OutputSchema | None,
+    warnings: list[str],
+) -> CountingDiagnostics | None:
+    required = (
+        "count_mae",
+        "count_rmse",
+        "mean_count_error",
+        "zero_scene_mae",
+        "non_zero_mape",
+        "num_samples",
+        "num_zero_scenes",
+    )
+    if details is None or not all(hasattr(details, attr) for attr in required):
+        return None
+    unit: str | None = None
+    if output_schema is not None:
+        raw_u = output_schema.metadata.get("unit") or output_schema.units.get("count")
+        if isinstance(raw_u, str) and raw_u.strip():
+            unit = raw_u
+    n_zero = int(details.num_zero_scenes)
+    nz_mape = None if details.non_zero_mape is None else float(details.non_zero_mape)
+    if n_zero > 0 and nz_mape is None:
+        warnings.append("Counting evaluation contains only zero-count scenes; MAPE undefined.")
+    return CountingDiagnostics(
+        unit=unit,
+        count_mae=float(details.count_mae),
+        count_rmse=float(details.count_rmse),
+        mean_count_error=float(details.mean_count_error),
+        zero_scene_mae=None if details.zero_scene_mae is None else float(details.zero_scene_mae),
+        non_zero_mape=nz_mape,
+        num_samples=int(details.num_samples),
+        num_zero_scenes=n_zero,
+    )
+
+
 def analyze_evaluation(
     snapshot: EvaluationSnapshot,
     *,
@@ -635,7 +913,22 @@ def analyze_evaluation(
         warnings=warnings,
     )
     det_diag = _analyze_detection_details(snapshot.details, warnings=warnings)
-    if cls_diag is None and det_diag is None:
+    seg_diag = _analyze_segmentation_details(
+        snapshot.details, vocabulary=snapshot.vocabulary, warnings=warnings
+    )
+    reg_diag = _analyze_regression_details(
+        snapshot.details, output_schema=snapshot.output_schema, warnings=warnings
+    )
+    cnt_diag = _analyze_counting_details(
+        snapshot.details, output_schema=snapshot.output_schema, warnings=warnings
+    )
+    if (
+        cls_diag is None
+        and det_diag is None
+        and seg_diag is None
+        and reg_diag is None
+        and cnt_diag is None
+    ):
         limitations.append("Detailed per-class metrics unavailable on snapshot.details.")
 
     return EvaluationDiagnosticReport(
@@ -651,6 +944,9 @@ def analyze_evaluation(
         warnings=tuple(warnings),
         limitations=tuple(limitations),
         is_valid=is_valid,
+        segmentation_diagnostics=seg_diag,
+        regression_diagnostics=reg_diag,
+        counting_diagnostics=cnt_diag,
     )
 
 
