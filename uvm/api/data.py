@@ -31,8 +31,11 @@ from uvm.data.vision import (
     COCODetectionDataset,
     DatasetValidationReport,
     UVMNativeClassificationDataset,
+    UVMNativeCountingDataset,
     UVMNativeDatasetConfig,
     UVMNativeDetectionDataset,
+    UVMNativeRegressionDataset,
+    UVMNativeSegmentationDataset,
     VisionDatasetSplitSubset,
     VisionImagePreprocessingConfig,
     VOCDatasetConfig,
@@ -53,13 +56,17 @@ class PreparedDatasetBundle:
     source_dataset: BaseVisionDataset
     dataset_reference: DatasetReference
     task_type: str
-    vocabulary: ClassVocabulary
+    vocabulary: ClassVocabulary | None
     input_spec: VisionInputSpec
     preprocessing: VisionImagePreprocessingConfig
     split_manifest: DatasetSplitManifest | None
     splits: Mapping[str, BaseVisionDataset | VisionDatasetSplitSubset]
     validation_report: DatasetValidationReport | None
     warnings: tuple[str, ...]
+    ignore_index: int | None = None
+    target_names: tuple[str, ...] | None = None
+    units: Mapping[str, str] | None = None
+    unit: str | None = None
 
 
 def _load_vision_dataset(config: DatasetPreparationConfig) -> BaseVisionDataset:
@@ -76,12 +83,22 @@ def _load_vision_dataset(config: DatasetPreparationConfig) -> BaseVisionDataset:
             hash_mode=config.hash_mode,
             task_type=config.task_type,
             vocabulary=config.vocabulary,
+            ignore_index=config.ignore_index,
+            target_names=config.target_names,
+            units=config.units,
+            unit=config.unit,
         )
-        return (
-            UVMNativeClassificationDataset(nat_cfg)
-            if config.task_type == "classification"
-            else UVMNativeDetectionDataset(nat_cfg)
-        )
+        if config.task_type == "classification":
+            return UVMNativeClassificationDataset(nat_cfg)
+        if config.task_type == "detection":
+            return UVMNativeDetectionDataset(nat_cfg)
+        if config.task_type == "semantic_segmentation":
+            return UVMNativeSegmentationDataset(nat_cfg)
+        if config.task_type == "regression":
+            return UVMNativeRegressionDataset(nat_cfg)
+        if config.task_type == "counting":
+            return UVMNativeCountingDataset(nat_cfg)
+        raise UVMConfigError(f"Unsupported task_type {config.task_type!r} for uvm_native.")
 
     if fmt in ("yolo", "imagefolder"):
         images_dir = config.images_dir
@@ -181,17 +198,33 @@ def prepare_dataset(config: DatasetPreparationConfig) -> PreparedDatasetBundle:
     else:
         splits_map = {config.split: dataset}
 
+    vocab = getattr(dataset, "optional_vocabulary", dataset.vocabulary)
+    ignore_idx = (
+        getattr(dataset, "ignore_index", None)
+        if config.task_type == "semantic_segmentation"
+        else None
+    )
+    target_names = (
+        getattr(dataset, "target_names", None) if config.task_type == "regression" else None
+    )
+    units = getattr(dataset, "units", None) if config.task_type == "regression" else None
+    unit = getattr(dataset, "unit", None) if config.task_type == "counting" else None
+
     return PreparedDatasetBundle(
         source_dataset=dataset,
         dataset_reference=dataset.to_dataset_reference(),
         task_type=config.task_type,
-        vocabulary=dataset.vocabulary,
+        vocabulary=vocab,
         input_spec=dataset.input_spec,
         preprocessing=config.preprocessing,
         split_manifest=manifest,
         splits=MappingProxyType(splits_map),
         validation_report=val_report,
         warnings=tuple(warnings),
+        ignore_index=ignore_idx,
+        target_names=target_names,
+        units=units,
+        unit=unit,
     )
 
 

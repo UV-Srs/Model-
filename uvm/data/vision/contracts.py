@@ -16,7 +16,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from uvm.data.vision.splits import VisionDatasetSplitSubset
 
 import torch
 
@@ -1080,23 +1083,45 @@ class WorkerVisionDataset:
     identical sample reconstruction on the consumer side.
     """
 
-    def __init__(self, dataset: BaseVisionDataset) -> None:
-        if not isinstance(dataset, BaseVisionDataset):
+    def __init__(self, dataset: BaseVisionDataset | VisionDatasetSplitSubset) -> None:
+        self._indices: tuple[int, ...] | None
+        if isinstance(dataset, BaseVisionDataset):
+            self._dataset = dataset
+            self._indices = None
+        elif isinstance(getattr(dataset, "source_dataset", None), BaseVisionDataset) and hasattr(
+            dataset, "indices"
+        ):
+            self._dataset = dataset.source_dataset
+            self._indices = tuple(int(i) for i in dataset.indices)
+        else:
             raise UVMConfigError(
-                f"WorkerVisionDataset requires BaseVisionDataset, got {type(dataset).__name__}."
+                "WorkerVisionDataset requires BaseVisionDataset or VisionDatasetSplitSubset, "
+                f"got {type(dataset).__name__}."
             )
-        self._dataset = dataset
 
     @property
     def dataset(self) -> BaseVisionDataset:
         return self._dataset
 
     def __len__(self) -> int:
-        return len(self._dataset)
+        return len(self._indices) if self._indices is not None else len(self._dataset)
 
     def __getitem__(self, index: int) -> _WorkerPayload:
+        if self._indices is not None:
+            if isinstance(index, bool) or not isinstance(index, int):
+                raise UVMConfigError(f"Dataset index must be an int, got {index!r}.")
+            n = len(self._indices)
+            norm = index + n if index < 0 else index
+            if norm < 0 or norm >= n:
+                raise IndexError(f"Split subset index {index} out of range for size {n}.")
+            raw_index = self._indices[norm]
+        else:
+            raw_index = index
+
         if isinstance(self._dataset, BaseClassificationVisionDataset):
-            sample, valid_region = self._dataset._load_classification_sample_with_region(index)
+            sample, valid_region = self._dataset._load_classification_sample_with_region(
+                raw_index
+            )
             return _WorkerPayload(
                 tensor=sample.image.tensor,
                 spec_dict=self._dataset.input_spec.to_dict(),
@@ -1106,7 +1131,7 @@ class WorkerVisionDataset:
                 label=sample.label,
             )
         if isinstance(self._dataset, BaseDetectionVisionDataset):
-            sample_d, valid_region = self._dataset._load_detection_sample_with_region(index)
+            sample_d, valid_region = self._dataset._load_detection_sample_with_region(raw_index)
             return _WorkerPayload(
                 tensor=sample_d.image.tensor,
                 spec_dict=self._dataset.input_spec.to_dict(),
@@ -1116,7 +1141,9 @@ class WorkerVisionDataset:
                 annotation_dict=sample_d.annotation.to_dict(),
             )
         if isinstance(self._dataset, BaseSegmentationVisionDataset):
-            sample_s, valid_region = self._dataset._load_segmentation_sample_with_region(index)
+            sample_s, valid_region = self._dataset._load_segmentation_sample_with_region(
+                raw_index
+            )
             return _WorkerPayload(
                 tensor=sample_s.image.tensor,
                 spec_dict=self._dataset.input_spec.to_dict(),
@@ -1128,7 +1155,9 @@ class WorkerVisionDataset:
                 mask_ignore_index=sample_s.mask.ignore_index,
             )
         if isinstance(self._dataset, BaseRegressionVisionDataset):
-            sample_r, valid_region = self._dataset._load_regression_sample_with_region(index)
+            sample_r, valid_region = self._dataset._load_regression_sample_with_region(
+                raw_index
+            )
             return _WorkerPayload(
                 tensor=sample_r.image.tensor,
                 spec_dict=self._dataset.input_spec.to_dict(),
@@ -1139,7 +1168,7 @@ class WorkerVisionDataset:
                 regression_valid_mask=sample_r.valid_mask,
             )
         if isinstance(self._dataset, BaseCountingVisionDataset):
-            sample_c, valid_region = self._dataset._load_counting_sample_with_region(index)
+            sample_c, valid_region = self._dataset._load_counting_sample_with_region(raw_index)
             return _WorkerPayload(
                 tensor=sample_c.image.tensor,
                 spec_dict=self._dataset.input_spec.to_dict(),
@@ -1151,7 +1180,9 @@ class WorkerVisionDataset:
         raise UVMConfigError(f"Unsupported dataset type {type(self._dataset).__name__}.")
 
 
-def as_worker_dataset(dataset: BaseVisionDataset) -> WorkerVisionDataset:
+def as_worker_dataset(
+    dataset: BaseVisionDataset | VisionDatasetSplitSubset,
+) -> WorkerVisionDataset:
     """Wrap ``dataset`` for spawned ``torch.utils.data.DataLoader(num_workers > 0)``."""
     return WorkerVisionDataset(dataset)
 

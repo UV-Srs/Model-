@@ -53,6 +53,12 @@ from uvm.data.vision import (
     VisionTaskKind,
 )
 from uvm.evaluation.diagnostics import MetricSpec
+from uvm.tasks import (
+    TargetNormalization,
+    VisionCountingLossConfig,
+    VisionRegressionLossConfig,
+    VisionSegmentationLossConfig,
+)
 from uvm.vision.core import VisionInputSpec
 from uvm.vision.metrics import DetectionEvaluationConfig
 
@@ -89,6 +95,10 @@ class DatasetPreparationConfig:
     annotations_dir: str | None = None
     vocabulary: ClassVocabulary | None = None
     classes: tuple[str, ...] | None = None
+    ignore_index: int = 255
+    target_names: tuple[str, ...] | None = None
+    units: Mapping[str, str] | None = None
+    unit: str = "objects"
     schema_version: int = API_CONFIG_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -106,15 +116,52 @@ class DatasetPreparationConfig:
                 f"Unsupported dataset_format {self.dataset_format!r}; "
                 f"expected one of {SUPPORTED_VISION_FORMATS}."
             )
-        if self.task_type not in ("classification", "detection"):
+        if self.task_type not in (
+            "classification",
+            "detection",
+            "semantic_segmentation",
+            "regression",
+            "counting",
+        ):
             raise UVMConfigError(
-                f"task_type must be 'classification' or 'detection', got {self.task_type!r}."
+                "task_type must be 'classification', 'detection', 'semantic_segmentation', "
+                f"'regression', or 'counting', got {self.task_type!r}."
             )
         caps = FORMAT_CAPABILITIES[self.dataset_format]
         if self.task_type not in caps.supported_tasks:
             raise UVMConfigError(
                 f"Format {self.dataset_format!r} does not support task_type={self.task_type!r}."
             )
+        ign_val = validate_non_negative_int(
+            self.ignore_index, "DatasetPreparationConfig.ignore_index"
+        )
+        cleaned_target_names: tuple[str, ...] | None = None
+        if self.target_names is not None:
+            if isinstance(self.target_names, (str, bytes)) or not isinstance(
+                self.target_names, Sequence
+            ):
+                raise UVMConfigError("target_names must be a sequence of strings or None.")
+            cleaned_target_names = tuple(
+                validate_non_empty_str(t, f"DatasetPreparationConfig.target_names[{idx}]")
+                for idx, t in enumerate(self.target_names)
+            )
+            if not cleaned_target_names:
+                raise UVMConfigError("target_names must not be empty when provided.")
+            if len(set(cleaned_target_names)) != len(cleaned_target_names):
+                raise UVMConfigError("target_names must not contain duplicates.")
+        frozen_units: Mapping[str, str] | None = None
+        if self.units is not None:
+            if not isinstance(self.units, Mapping):
+                raise UVMConfigError("units must be a Mapping[str, str] or None.")
+            frozen_units = MappingProxyType(
+                {
+                    validate_non_empty_str(k, "DatasetPreparationConfig.units key"): (
+                        validate_non_empty_str(v, f"DatasetPreparationConfig.units[{k!r}]")
+                    )
+                    for k, v in self.units.items()
+                }
+            )
+        unit_val = validate_non_empty_str(self.unit, "DatasetPreparationConfig.unit")
         name = validate_non_empty_str(self.dataset_name, "DatasetPreparationConfig.dataset_name")
         if not isinstance(self.input_spec, VisionInputSpec):
             raise UVMConfigError(
@@ -175,6 +222,10 @@ class DatasetPreparationConfig:
         object.__setattr__(self, "split_ratios", frozen_ratios)
         object.__setattr__(self, "split_seed", seed_val)
         object.__setattr__(self, "preprocessing", preproc)
+        object.__setattr__(self, "ignore_index", ign_val)
+        object.__setattr__(self, "target_names", cleaned_target_names)
+        object.__setattr__(self, "units", frozen_units)
+        object.__setattr__(self, "unit", unit_val)
 
 
 @dataclass(frozen=True)
@@ -199,6 +250,12 @@ class TrainingRunConfig:
     grad_clip_max_norm: float | None = None
     resume: bool = False
     resume_selector: Literal["last", "best"] | int = "last"
+    target_normalization: TargetNormalization | None = None
+    segmentation_loss_config: VisionSegmentationLossConfig | None = None
+    regression_loss_config: VisionRegressionLossConfig | None = None
+    counting_loss_config: VisionCountingLossConfig | None = None
+    ignore_index: int | None = None
+    unit: str | None = None
     schema_version: int = API_CONFIG_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -256,6 +313,38 @@ class TrainingRunConfig:
                 min_value=0.0,
                 strictly_greater=True,
             )
+        if self.target_normalization is not None and not isinstance(
+            self.target_normalization, TargetNormalization
+        ):
+            raise UVMConfigError("target_normalization must be TargetNormalization or None.")
+        if self.segmentation_loss_config is not None and not isinstance(
+            self.segmentation_loss_config, VisionSegmentationLossConfig
+        ):
+            raise UVMConfigError(
+                "segmentation_loss_config must be VisionSegmentationLossConfig or None."
+            )
+        if self.regression_loss_config is not None and not isinstance(
+            self.regression_loss_config, VisionRegressionLossConfig
+        ):
+            raise UVMConfigError(
+                "regression_loss_config must be VisionRegressionLossConfig or None."
+            )
+        if self.counting_loss_config is not None and not isinstance(
+            self.counting_loss_config, VisionCountingLossConfig
+        ):
+            raise UVMConfigError(
+                "counting_loss_config must be VisionCountingLossConfig or None."
+            )
+        ign_override = (
+            validate_non_negative_int(self.ignore_index, "TrainingRunConfig.ignore_index")
+            if self.ignore_index is not None
+            else None
+        )
+        unit_override = (
+            validate_non_empty_str(self.unit, "TrainingRunConfig.unit")
+            if self.unit is not None
+            else None
+        )
 
         object.__setattr__(self, "model_id", mid)
         object.__setattr__(self, "architecture_name", arch)
@@ -266,6 +355,8 @@ class TrainingRunConfig:
         object.__setattr__(self, "num_workers", nw)
         object.__setattr__(self, "augmentation_seed", aug_seed)
         object.__setattr__(self, "gradient_accumulation_steps", grad_acc)
+        object.__setattr__(self, "ignore_index", ign_override)
+        object.__setattr__(self, "unit", unit_override)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize portable training configuration to deterministic JSON primitives."""
@@ -294,6 +385,41 @@ class TrainingRunConfig:
             "grad_clip_max_norm": self.grad_clip_max_norm,
             "resume": self.resume,
             "resume_selector": self.resume_selector,
+            "target_normalization": (
+                self.target_normalization.to_dict()
+                if self.target_normalization is not None
+                else None
+            ),
+            "segmentation_loss_config": (
+                {
+                    "ce_weight": self.segmentation_loss_config.ce_weight,
+                    "dice_weight": self.segmentation_loss_config.dice_weight,
+                    "include_absent_classes": (
+                        self.segmentation_loss_config.include_absent_classes
+                    ),
+                    "dice_eps": self.segmentation_loss_config.dice_eps,
+                }
+                if self.segmentation_loss_config is not None
+                else None
+            ),
+            "regression_loss_config": (
+                {
+                    "loss_type": self.regression_loss_config.loss_type,
+                    "huber_delta": self.regression_loss_config.huber_delta,
+                }
+                if self.regression_loss_config is not None
+                else None
+            ),
+            "counting_loss_config": (
+                {
+                    "loss_type": self.counting_loss_config.loss_type,
+                    "huber_delta": self.counting_loss_config.huber_delta,
+                }
+                if self.counting_loss_config is not None
+                else None
+            ),
+            "ignore_index": self.ignore_index,
+            "unit": self.unit,
         }
 
     @classmethod
@@ -326,11 +452,31 @@ class TrainingRunConfig:
             "grad_clip_max_norm",
             "resume",
             "resume_selector",
+            "target_normalization",
+            "segmentation_loss_config",
+            "regression_loss_config",
+            "counting_loss_config",
+            "ignore_index",
+            "unit",
         }
         unknown = set(payload.keys()) - allowed
         if unknown:
             raise UVMConfigError(f"Unknown TrainingRunConfig fields: {sorted(unknown)!r}.")
         raw_col = payload.get("collation")
+        raw_tn = payload.get("target_normalization")
+        raw_seg = payload.get("segmentation_loss_config")
+        raw_reg = payload.get("regression_loss_config")
+        raw_cnt = payload.get("counting_loss_config")
+        def _parse_loss_cfg(raw: Any, cls_type: type[Any], field_name: str) -> Any:
+            if raw is None:
+                return None
+            if not isinstance(raw, Mapping):
+                raise UVMConfigError(f"{field_name} payload must be a Mapping.")
+            try:
+                return cls_type(**raw)
+            except TypeError as exc:
+                raise UVMConfigError(f"Invalid {field_name} payload: {exc}.") from exc
+
         return cls(
             schema_version=payload.get("schema_version", -1),
             model_id=payload.get("model_id", ""),
@@ -352,6 +498,20 @@ class TrainingRunConfig:
             grad_clip_max_norm=payload.get("grad_clip_max_norm"),
             resume=payload.get("resume", False),
             resume_selector=payload.get("resume_selector", "last"),
+            target_normalization=(
+                TargetNormalization.from_dict(raw_tn) if raw_tn is not None else None
+            ),
+            segmentation_loss_config=_parse_loss_cfg(
+                raw_seg, VisionSegmentationLossConfig, "segmentation_loss_config"
+            ),
+            regression_loss_config=_parse_loss_cfg(
+                raw_reg, VisionRegressionLossConfig, "regression_loss_config"
+            ),
+            counting_loss_config=_parse_loss_cfg(
+                raw_cnt, VisionCountingLossConfig, "counting_loss_config"
+            ),
+            ignore_index=payload.get("ignore_index"),
+            unit=payload.get("unit"),
         )
 
     def compute_hash(self) -> str:
