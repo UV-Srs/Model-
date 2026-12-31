@@ -25,22 +25,33 @@ import torch
 
 from uvm.core.contracts import TrainableTaskProtocol
 from uvm.core.exceptions import UVMConfigError
+from uvm.core.schema import unfreeze_to_json
 from uvm.export import ExportConfig, ExportReport, export_deployment_bundle
 from uvm.inference import (
     ClassificationInferenceOutput,
+    CountingPrediction,
     DeployedPredictor,
     DetectionInferenceOutput,
     InferenceBackendKind,
     InferenceConfig,
+    RegressionPrediction,
+    SegmentationPrediction,
 )
 from uvm.instances.evaluations import resolve_latest_evaluation
 from uvm.instances.factory import ModelBuilderRegistry, ModelInstanceFactory
 from uvm.instances.registry import WorkspaceRegistry
 from uvm.tasks import (
     VISION_CLASSIFICATION_TASK_TYPE,
+    VISION_COUNTING_TASK_TYPE,
     VISION_DETECTION_TASK_TYPE,
+    VISION_REGRESSION_TASK_TYPE,
+    VISION_SEGMENTATION_TASK_TYPE,
+    TargetNormalization,
     VisionClassificationTask,
+    VisionCountingTask,
     VisionFCOSDetectionTask,
+    VisionRegressionTask,
+    VisionSegmentationTask,
 )
 from uvm.tasks.vision import extract_vision_input_spec
 from uvm.vision.inputs import VisionImage, VisionImageBatch
@@ -81,6 +92,47 @@ def export_for_deployment(
         ):
             resolved_task = VisionFCOSDetectionTask(
                 vocabulary=vocab,
+                input_spec=input_spec,
+                requires_input_spec=input_spec is not None,
+                output_schema=spec.output_schema,
+            )
+        elif (
+            spec.output_schema.task_type == VISION_SEGMENTATION_TASK_TYPE
+            and vocab is not None
+        ):
+            ignore_idx = int(spec.output_schema.metadata.get("ignore_index", 255))
+            resolved_task = VisionSegmentationTask(
+                vocabulary=vocab,
+                ignore_index=ignore_idx,
+                input_spec=input_spec,
+                requires_input_spec=input_spec is not None,
+                output_schema=spec.output_schema,
+            )
+        elif spec.output_schema.task_type == VISION_REGRESSION_TASK_TYPE:
+            raw_norm = spec.output_schema.metadata.get("target_normalization")
+            target_norm = (
+                TargetNormalization.from_dict(
+                    unfreeze_to_json(raw_norm, "OutputSchema.metadata.target_normalization")
+                )
+                if raw_norm is not None
+                else None
+            )
+            resolved_task = VisionRegressionTask(
+                target_names=spec.output_schema.fields,
+                units=spec.output_schema.units,
+                target_normalization=target_norm,
+                input_spec=input_spec,
+                requires_input_spec=input_spec is not None,
+                output_schema=spec.output_schema,
+            )
+        elif spec.output_schema.task_type == VISION_COUNTING_TASK_TYPE:
+            unit = str(
+                spec.output_schema.units.get(
+                    "count", spec.output_schema.metadata.get("unit", "objects")
+                )
+            )
+            resolved_task = VisionCountingTask(
+                unit=unit,
                 input_spec=input_spec,
                 requires_input_spec=input_spec is not None,
                 output_schema=spec.output_schema,
@@ -154,7 +206,13 @@ def predict_deployed(
     pre_nms_topk: int = 1000,
     max_detections: int = 100,
     target_size_hw: tuple[int, int] | None = None,
-) -> ClassificationInferenceOutput | DetectionInferenceOutput:
+) -> (
+    ClassificationInferenceOutput
+    | DetectionInferenceOutput
+    | SegmentationPrediction
+    | RegressionPrediction
+    | CountingPrediction
+):
     """Load a deployment bundle, run prediction, and release resources cleanly."""
     with load_deployed_model(
         bundle_dir,

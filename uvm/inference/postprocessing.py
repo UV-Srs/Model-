@@ -17,18 +17,23 @@ Dependencies:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import torch
 
-from uvm.core.exceptions import UVMShapeError
+from uvm.core.exceptions import UVMConfigError, UVMDataValidationError, UVMShapeError
 from uvm.core.schema import ClassVocabulary
 from uvm.core.validation import assert_finite
 from uvm.inference.contracts import (
     ClassificationInferenceOutput,
+    CountingPrediction,
     DetectionInferenceOutput,
     DetectionSampleInferenceOutput,
+    RegressionPrediction,
+    SegmentationPrediction,
+    TargetNormalization,
 )
+from uvm.inference.preprocessing import _resize_nchw_bilinear
 from uvm.ops.fcos import decode_fcos_boxes, generate_grid_points
 from uvm.ops.losses import log_softmax
 from uvm.ops.nms import non_max_suppression
@@ -174,7 +179,135 @@ def postprocess_fcos_detection(
     return DetectionInferenceOutput(predictions=tuple(sample_outputs), vocabulary=vocabulary)
 
 
+def postprocess_segmentation(
+    logits: torch.Tensor,
+    *,
+    vocabulary: ClassVocabulary | None,
+    valid_regions: tuple[tuple[int, int, int, int], ...] | None = None,
+    original_sizes_hw: Sequence[tuple[int, int]] | None = None,
+) -> SegmentationPrediction:
+    """Decode ``(N, K, H, W)`` segmentation logits into probabilities and class masks."""
+    if vocabulary is None:
+        raise UVMConfigError("Semantic segmentation postprocessing requires a ClassVocabulary.")
+    if logits.ndim != 4 or logits.shape[0] < 1:
+        raise UVMShapeError(
+            f"Expected 4D segmentation logits (N, K, H, W), got {tuple(logits.shape)}."
+        )
+    if int(logits.shape[1]) != vocabulary.num_classes:
+        raise UVMShapeError(
+            f"Segmentation logits channel count {logits.shape[1]} mismatches "
+            f"vocabulary num_classes={vocabulary.num_classes}."
+        )
+    if not logits.is_floating_point():
+        raise UVMDataValidationError(
+            f"Segmentation logits must be floating-point, got {logits.dtype}."
+        )
+    assert_finite(logits, name="segmentation_logits")
+
+    work = logits.to(dtype=torch.float32)
+    if (
+        valid_regions is not None
+        and len(valid_regions) == int(work.shape[0])
+        and len(set(valid_regions)) == 1
+    ):
+        vx0, vy0, vx1, vy1 = valid_regions[0]
+        if vx0 == 0 and vy0 == 0 and (vy1, vx1) != (int(work.shape[2]), int(work.shape[3])):
+            work = work[:, :, :vy1, :vx1]
+
+    if (
+        original_sizes_hw is not None
+        and len(original_sizes_hw) == int(work.shape[0])
+        and len(set(original_sizes_hw)) == 1
+    ):
+        orig_h, orig_w = original_sizes_hw[0]
+        if (orig_h, orig_w) != (int(work.shape[2]), int(work.shape[3])):
+            # Resize continuous logits (never discrete class IDs) to restore original HxW.
+            work = _resize_nchw_bilinear(work, target_hw=(orig_h, orig_w))
+            valid_regions = tuple((0, 0, orig_w, orig_h) for _ in range(int(work.shape[0])))
+
+    probs = torch.exp(log_softmax(work, dim=1))
+    pred_masks = work.argmax(dim=1).to(dtype=torch.int64)
+    return SegmentationPrediction(
+        logits=work,
+        probabilities=probs,
+        predicted_masks=pred_masks,
+        vocabulary=vocabulary,
+        valid_regions=valid_regions,
+    )
+
+
+def postprocess_regression(
+    raw_outputs: torch.Tensor,
+    *,
+    target_names: Sequence[str],
+    units: Mapping[str, str],
+    target_normalization: TargetNormalization | None = None,
+) -> RegressionPrediction:
+    """Decode ``(N, D)`` regression outputs and apply inverse ``TargetNormalization``."""
+    if raw_outputs.ndim != 2 or raw_outputs.shape[0] < 1:
+        raise UVMShapeError(
+            f"Expected 2D regression outputs (N, D), got {tuple(raw_outputs.shape)}."
+        )
+    if int(raw_outputs.shape[1]) != len(target_names):
+        raise UVMShapeError(
+            f"Regression output dim {raw_outputs.shape[1]} mismatches "
+            f"len(target_names)={len(target_names)}."
+        )
+    if not raw_outputs.is_floating_point():
+        raise UVMDataValidationError(
+            f"Regression outputs must be floating-point, got {raw_outputs.dtype}."
+        )
+    assert_finite(raw_outputs, name="regression_outputs")
+    raw_f32 = raw_outputs.to(dtype=torch.float32)
+    values = (
+        target_normalization.denormalize(raw_f32)
+        if target_normalization is not None
+        else raw_f32
+    )
+    assert_finite(values, name="regression_values")
+    return RegressionPrediction(
+        values=values,
+        raw_values=raw_f32,
+        target_names=tuple(target_names),
+        units=units,
+    )
+
+
+def postprocess_counting(
+    raw_outputs: torch.Tensor,
+    *,
+    unit: str = "objects",
+) -> CountingPrediction:
+    """Decode ``(N, 1)`` or ``(N,)`` counting outputs into validated ``CountingPrediction``."""
+    if not raw_outputs.is_floating_point():
+        raise UVMDataValidationError(
+            f"Counting outputs must be floating-point, got {raw_outputs.dtype}."
+        )
+    flat = (
+        raw_outputs.squeeze(-1)
+        if raw_outputs.ndim == 2 and int(raw_outputs.shape[1]) == 1
+        else raw_outputs
+    )
+    if flat.ndim != 1 or flat.shape[0] < 1:
+        raise UVMShapeError(
+            f"Expected counting outputs (N,) or (N, 1), got {tuple(raw_outputs.shape)}."
+        )
+    assert_finite(flat, name="counting_outputs")
+    raw_f32 = flat.to(dtype=torch.float32)
+    if bool((raw_f32 < 0.0).any().item()):
+        raise UVMDataValidationError("Counting outputs must be >= 0.")
+    rounded = torch.round(raw_f32).to(dtype=torch.int64)
+    return CountingPrediction(
+        raw_counts=raw_f32,
+        rounded_counts=rounded,
+        unit=unit,
+    )
+
+
 __all__ = [
     "postprocess_classification",
+    "postprocess_counting",
     "postprocess_fcos_detection",
+    "postprocess_regression",
+    "postprocess_segmentation",
 ]

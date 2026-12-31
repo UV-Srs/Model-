@@ -32,11 +32,17 @@ import torch
 from uvm.architectures import (
     UVMBackboneConfig,
     UVMClassifierConfig,
+    UVMCounterConfig,
     UVMFCOSDetectorConfig,
     UVMMnistCNN,
+    UVMRegressorConfig,
+    UVMSegmenterConfig,
     build_backbone,
     build_classifier,
+    build_counter,
     build_fcos_detector,
+    build_regressor,
+    build_segmenter,
 )
 from uvm.core.exceptions import UVMConfigError, UVMDeviceError, UVMExportError
 from uvm.core.module import UVMModule
@@ -49,6 +55,11 @@ from uvm.export import (
     load_portable_weights_safetensors,
 )
 from uvm.inference.contracts import LoadedBundleMetadata
+from uvm.tasks import (
+    validate_vision_counting_schema,
+    validate_vision_regression_schema,
+    validate_vision_segmentation_schema,
+)
 from uvm.vision.core import VisionInputSpec
 
 SUPPORTED_DEPLOY_ARCHITECTURES: tuple[str, ...] = (
@@ -56,6 +67,9 @@ SUPPORTED_DEPLOY_ARCHITECTURES: tuple[str, ...] = (
     "uvm_backbone",
     "uvm_classifier",
     "uvm_fcos_detector",
+    "uvm_segmenter",
+    "uvm_regressor",
+    "uvm_counter",
 )
 
 
@@ -101,6 +115,13 @@ def load_and_validate_bundle(bundle_dir: str | Path) -> LoadedBundleMetadata:
                 f"export_report.preprocessing_hash ({report.preprocessing_hash})."
             )
         input_spec = VisionInputSpec.from_preprocessing_spec(preproc_spec)
+
+    if out_schema.task_type == "semantic_segmentation":
+        validate_vision_segmentation_schema(out_schema)
+    elif out_schema.task_type == "regression":
+        validate_vision_regression_schema(out_schema)
+    elif out_schema.task_type == "counting":
+        validate_vision_counting_schema(out_schema)
 
     if model_cfg.get("architecture_name") not in SUPPORTED_DEPLOY_ARCHITECTURES:
         raise UVMExportError(
@@ -172,6 +193,48 @@ def build_architecture_from_config(
                 f"vocabulary num_classes={output_schema.vocabulary.num_classes}."
             )
         return build_fcos_detector(config=det_cfg, device=device)
+    if architecture_name == "uvm_segmenter":
+        if output_schema.task_type != "semantic_segmentation":
+            raise UVMExportError(
+                "uvm_segmenter requires semantic_segmentation OutputSchema, "
+                f"got {output_schema.task_type!r}."
+            )
+        seg_cfg = UVMSegmenterConfig.from_dict(cfg_dict)
+        if output_schema.vocabulary is None:
+            raise UVMExportError(
+                "uvm_segmenter requires a non-None ClassVocabulary in OutputSchema."
+            )
+        if seg_cfg.num_classes != output_schema.vocabulary.num_classes:
+            raise UVMExportError(
+                f"uvm_segmenter num_classes={seg_cfg.num_classes} mismatches "
+                f"vocabulary num_classes={output_schema.vocabulary.num_classes}."
+            )
+        return build_segmenter(config=seg_cfg, device=device)
+    if architecture_name == "uvm_regressor":
+        if output_schema.task_type != "regression":
+            raise UVMExportError(
+                "uvm_regressor requires regression OutputSchema, "
+                f"got {output_schema.task_type!r}."
+            )
+        if output_schema.vocabulary is not None:
+            raise UVMExportError("uvm_regressor requires OutputSchema.vocabulary to be None.")
+        reg_cfg = UVMRegressorConfig.from_dict(cfg_dict)
+        if reg_cfg.target_dim != len(output_schema.fields):
+            raise UVMExportError(
+                f"uvm_regressor target_dim={reg_cfg.target_dim} mismatches "
+                f"OutputSchema fields length={len(output_schema.fields)}."
+            )
+        return build_regressor(config=reg_cfg, device=device)
+    if architecture_name == "uvm_counter":
+        if output_schema.task_type != "counting":
+            raise UVMExportError(
+                "uvm_counter requires counting OutputSchema, "
+                f"got {output_schema.task_type!r}."
+            )
+        if output_schema.vocabulary is not None:
+            raise UVMExportError("uvm_counter requires OutputSchema.vocabulary to be None.")
+        cnt_cfg = UVMCounterConfig.from_dict(cfg_dict)
+        return build_counter(config=cnt_cfg, device=device)
     raise UVMExportError(
         f"Unsupported architecture_name {architecture_name!r}; "
         f"expected one of {SUPPORTED_DEPLOY_ARCHITECTURES}."

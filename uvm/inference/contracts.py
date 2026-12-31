@@ -36,6 +36,12 @@ from uvm.core.schema import (
     validate_positive_int,
 )
 from uvm.export.contracts import ExportReport
+from uvm.tasks import (
+    CountingPrediction,
+    RegressionPrediction,
+    SegmentationPrediction,
+    TargetNormalization,
+)
 from uvm.vision.core import VisionInputSpec
 
 InferenceBackendKind = Literal["pt", "safetensors", "onnx"]
@@ -163,9 +169,13 @@ class DetectionInferenceOutput:
 __all__ = [
     "SUPPORTED_INFERENCE_BACKENDS",
     "ClassificationInferenceOutput",
+    "CountingPrediction",
     "DetectionInferenceOutput",
     "DetectionSampleInferenceOutput",
     "InferenceBackendKind",
     "InferenceConfig",
     "LoadedBundleMetadata",
+    "RegressionPrediction",
+    "SegmentationPrediction",
+    "TargetNormalization",
 ]

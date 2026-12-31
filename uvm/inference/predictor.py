@@ -29,12 +29,17 @@ import torch
 from uvm.core.device import resolve_device
 from uvm.core.exceptions import UVMConfigError, UVMExportError
 from uvm.core.module import UVMModule
+from uvm.core.schema import unfreeze_to_json
 from uvm.inference.contracts import (
     ClassificationInferenceOutput,
+    CountingPrediction,
     DetectionInferenceOutput,
     InferenceBackendKind,
     InferenceConfig,
     LoadedBundleMetadata,
+    RegressionPrediction,
+    SegmentationPrediction,
+    TargetNormalization,
 )
 from uvm.inference.loader import (
     load_and_validate_bundle,
@@ -43,7 +48,10 @@ from uvm.inference.loader import (
 )
 from uvm.inference.postprocessing import (
     postprocess_classification,
+    postprocess_counting,
     postprocess_fcos_detection,
+    postprocess_regression,
+    postprocess_segmentation,
 )
 from uvm.inference.preprocessing import prepare_inference_inputs
 from uvm.vision.inputs import VisionImage, VisionImageBatch
@@ -141,10 +149,28 @@ class DeployedPredictor:
                 return (int(in_shape[2]), int(in_shape[3]))
         return None
 
+    def _regression_normalization(self) -> TargetNormalization | None:
+        raw_norm = self._metadata.output_schema.metadata.get("target_normalization")
+        if raw_norm is None:
+            return None
+        return TargetNormalization.from_dict(
+            unfreeze_to_json(raw_norm, "OutputSchema.metadata.target_normalization")
+        )
+
+    def _counting_unit(self) -> str:
+        schema = self._metadata.output_schema
+        return str(schema.units.get("count", schema.metadata.get("unit", "objects")))
+
     def predict(
         self,
         inputs: torch.Tensor | VisionImage | VisionImageBatch,
-    ) -> ClassificationInferenceOutput | DetectionInferenceOutput:
+    ) -> (
+        ClassificationInferenceOutput
+        | DetectionInferenceOutput
+        | SegmentationPrediction
+        | RegressionPrediction
+        | CountingPrediction
+    ):
         """Run preprocessing, backend forward pass, and task postprocessing."""
         self._require_open()
         pre = prepare_inference_inputs(
@@ -182,6 +208,34 @@ class DeployedPredictor:
                     max_detections=self._config.max_detections,
                     strides=tuple(int(s) for s in raw.strides),
                 )
+            if self.task_type == "semantic_segmentation":
+                if not isinstance(raw, torch.Tensor):
+                    raise UVMExportError(
+                        f"Expected tensor logits for segmentation, got {type(raw).__name__}."
+                    )
+                return postprocess_segmentation(
+                    raw,
+                    vocabulary=self._metadata.vocabulary,
+                    valid_regions=pre.valid_regions,
+                    original_sizes_hw=pre.original_sizes_hw,
+                )
+            if self.task_type == "regression":
+                if not isinstance(raw, torch.Tensor):
+                    raise UVMExportError(
+                        f"Expected tensor outputs for regression, got {type(raw).__name__}."
+                    )
+                return postprocess_regression(
+                    raw,
+                    target_names=self._metadata.output_schema.fields,
+                    units=self._metadata.output_schema.units,
+                    target_normalization=self._regression_normalization(),
+                )
+            if self.task_type == "counting":
+                if not isinstance(raw, torch.Tensor):
+                    raise UVMExportError(
+                        f"Expected tensor outputs for counting, got {type(raw).__name__}."
+                    )
+                return postprocess_counting(raw, unit=self._counting_unit())
             raise UVMExportError(f"Unsupported inference task_type {self.task_type!r}.")
 
         assert self._ort_session is not None
@@ -213,6 +267,25 @@ class DeployedPredictor:
                 max_detections=self._config.max_detections,
                 strides=strides,
             )
+        if self.task_type == "semantic_segmentation":
+            seg_t = torch.from_numpy(ort_outs[0]).to(dtype=torch.float32)
+            return postprocess_segmentation(
+                seg_t,
+                vocabulary=self._metadata.vocabulary,
+                valid_regions=pre.valid_regions,
+                original_sizes_hw=pre.original_sizes_hw,
+            )
+        if self.task_type == "regression":
+            reg_out = torch.from_numpy(ort_outs[0]).to(dtype=torch.float32)
+            return postprocess_regression(
+                reg_out,
+                target_names=self._metadata.output_schema.fields,
+                units=self._metadata.output_schema.units,
+                target_normalization=self._regression_normalization(),
+            )
+        if self.task_type == "counting":
+            cnt_out = torch.from_numpy(ort_outs[0]).to(dtype=torch.float32)
+            return postprocess_counting(cnt_out, unit=self._counting_unit())
         raise UVMExportError(f"Unsupported inference task_type {self.task_type!r}.")
 
     def close(self) -> None:

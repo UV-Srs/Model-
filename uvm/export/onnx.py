@@ -453,6 +453,7 @@ def export_onnx_model(
 
     adapter = _UVMModuleONNXAdapter(model)
     adapter.eval()
+    model.eval()
     saved_req_grad = [(p.data, bool(p.data.requires_grad)) for p in model.parameters()]
     try:
         for t_param, _ in saved_req_grad:
